@@ -331,6 +331,46 @@ final class WrapAPITests: XCTestCase {
         XCTAssertTrue(authRepo.isAuthenticated, "a 404 never signs out")
     }
 
+    /// A's response must never land under B: start a load as account A,
+    /// switch to account B while it is in flight, then let A's answer arrive.
+    @MainActor
+    func testResponseForPreviousAccountIsDropped() async {
+        let started = expectation(description: "request sent")
+        let gate = DispatchSemaphore(value: 0)
+        MockURLProtocol.requestHandler = { request in
+            started.fulfill()
+            gate.wait()
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                    Data(WrapTests.fullJSON.utf8))
+        }
+        let model = WrapViewModel(defaults: UserDefaults(suiteName: "WrapAPITests.\(UUID().uuidString)")!)
+        let load = Task { await model.load(api: api) }
+        await fulfillment(of: [started], timeout: 5)
+
+        let userB = try! JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":2,"username":"b","is_admin":0}"#.utf8))
+        authRepo.store(serverURL: URL(string: "https://sappho.test.com")!, token: "t-b", refreshToken: nil, user: userB)
+        gate.signal()
+        await load.value
+
+        XCTAssertNil(model.wrap, "account B must not see account A's wrap")
+    }
+
+    @MainActor
+    func testAccountChangeClearsWrapAndClosesStory() {
+        let model = WrapViewModel(defaults: UserDefaults(suiteName: "WrapAPITests.\(UUID().uuidString)")!)
+        model.wrap = WrapTests.full()
+        model.isStoryPresented = true
+        model.accountChanged(to: "https://sappho.test.com|2")
+        XCTAssertNil(model.wrap)
+        XCTAssertFalse(model.isStoryPresented)
+
+        model.wrap = WrapTests.full()
+        model.isStoryPresented = true
+        model.accountChanged(to: nil) // logout
+        XCTAssertNil(model.wrap)
+        XCTAssertFalse(model.isStoryPresented)
+    }
+
     @MainActor
     func testLoadedWrapShowsBannerUntilDismissed() async {
         MockURLProtocol.requestHandler = { request in
