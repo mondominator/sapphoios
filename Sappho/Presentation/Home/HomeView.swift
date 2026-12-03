@@ -4,6 +4,7 @@ struct HomeView: View {
     @Environment(\.sapphoAPI) private var api
     @Environment(AudioPlayerService.self) private var audioPlayer
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(AuthRepository.self) private var authRepository
     @Binding var navigationPath: NavigationPath
 
     /// Shared with CarPlay, and saved per account: Home opens with the last
@@ -12,6 +13,7 @@ struct HomeView: View {
     @State private var isOffline = false
 
     private let networkMonitor = NetworkMonitor.shared
+    private let wrapModel = WrapViewModel.shared
 
     private var continueListening: [Audiobook] { feed.books(.continueListening) }
     private var recentlyAdded: [Audiobook] { feed.books(.recentlyAdded) }
@@ -65,6 +67,16 @@ struct HomeView: View {
                         .accessibilityElement(children: .combine)
                         .accessibilityLabel("No internet connection")
                         .accessibilityAddTraits(.isStaticText)
+                    }
+
+                    if let wrap = wrapModel.wrap, wrapModel.showsBanner(isAdmin: authRepository.isAdmin) {
+                        WrapBannerView(
+                            wrap: wrap,
+                            onOpen: { wrapModel.openStory() },
+                            onDismiss: { withAnimation { wrapModel.dismissBanner() } }
+                        )
+                        .padding(.top, 12)
+                        .transition(.opacity)
                     }
                 }
 

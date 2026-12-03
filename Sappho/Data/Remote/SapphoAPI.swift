@@ -639,6 +639,15 @@ class SapphoAPI {
         try await request("api/profile/stats")
     }
 
+    /// The listener's year (`GET /api/profile/wrap`, server 0.17.9+; older
+    /// servers 404). `tz` is an IANA zone for day/hour bucketing; `year` nil
+    /// lets the server pick (the previous year in January).
+    func fetchWrap(year: Int? = nil, tz: String) async throws -> Wrap {
+        var query = [URLQueryItem(name: "tz", value: tz)]
+        if let year { query.append(URLQueryItem(name: "year", value: String(year))) }
+        return try await request("api/profile/wrap", queryItems: query)
+    }
+
     func updateProfile(displayName: String?, email: String?) async throws -> User {
         let body = ProfileUpdateRequest(displayName: displayName, email: email)
         return try await request("api/profile", method: "PUT", body: body)

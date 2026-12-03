@@ -174,6 +174,18 @@ Source filter (`?source=`) shown only when `GET /api/linked-servers/sources` is
 non-empty. `REMOTE_*` errors (502/503/404/409) carry `APIError.httpError.code`
 and a friendly message, and never clear the session.
 
+**Wrap** (server 0.17.9+, `GET /api/profile/wrap?tz=`; older servers 404 →
+nothing shows): a December-only story of the listener's year. `Domain/Model/Wrap.swift`
+(lenient decode: outside the window non-admins get no stat keys) and
+`Domain/WrapPolicy.swift` (which cards play, entry visibility, per-year banner
+dismissal `wrapDismissed.<year>`, copy formatting, cover palette; unit tested in
+`WrapTests`). `Presentation/Wrap/`: `WrapViewModel.shared` (loaded by MainView,
+which presents the story), Home banner + Profile row shown when
+`eligible && (window.open || isAdmin)`, `WrapStoryView` (tap halves, hold to
+pause, swipe down/X, 6 s per card, summary shared via `ImageRenderer`).
+Debug: launch with `-wrapFixture full|small|long` (add `-wrapFixtureClosed` to
+land on Home) for a fixture wrap and generated covers, no server needed.
+
 **Versioning / CI:** see `docs/CI.md`. Versions live in `project.yml` only.
 
 ### State Management

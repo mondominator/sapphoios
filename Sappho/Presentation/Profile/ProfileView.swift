@@ -29,6 +29,8 @@ struct ProfileView: View {
     @State private var passwordError: String?
     @State private var isChangingPassword = false
 
+    private let wrapModel = WrapViewModel.shared
+
     private var avatarInitial: String {
         let name = authRepository.currentUser?.displayName
             ?? authRepository.currentUser?.username
@@ -55,6 +57,11 @@ struct ProfileView: View {
                     // SECTION 1: AVATAR
                     Spacer().frame(height: 24)
                     avatarSection(user: displayUser)
+
+                    if let wrap = wrapModel.wrap, wrapModel.showsEntry(isAdmin: authRepository.isAdmin) {
+                        WrapProfileRow(wrap: wrap) { wrapModel.openStory() }
+                            .padding(.top, 20)
+                    }
 
                     // SECTION 2: STATS
                     if let stats = stats {

@@ -29,6 +29,7 @@ struct SapphoApp: App {
         // because audioPlayer.api is nil.
         #if DEBUG
         UITestLaunch.apply(authRepository: repo, audioPlayer: playerInstance)
+        WrapFixture.apply(authRepository: repo)
         #endif
 
         playerInstance.configure(api: apiInstance)
