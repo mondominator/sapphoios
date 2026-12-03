@@ -26,6 +26,7 @@ struct MainView: View {
     @State private var homeNavigationPath = NavigationPath()
     @State private var libraryNavigationPath = NavigationPath()
     @State private var unreadCount: Int = 0
+    @State private var wrapModel = WrapViewModel.shared
 
     private var downloadManager: DownloadManager { DownloadManager.shared }
 
@@ -130,6 +131,14 @@ struct MainView: View {
                 Task { await refreshUnreadCount() }
             }
         }
+        .fullScreenCover(isPresented: $wrapModel.isStoryPresented) {
+            if let wrap = wrapModel.wrap {
+                WrapStoryView(wrap: wrap) { wrapModel.isStoryPresented = false }
+            }
+        }
+        .task {
+            if let api { await wrapModel.load(api: api) }
+        }
         .task {
             await loadServerVersion()
             avatarLoader.load(url: api?.avatarURL(), headers: api?.authHeaders ?? [:])
@@ -144,6 +153,8 @@ struct MainView: View {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 Task { await refreshUnreadCount() }
+                // The window opens on 1 Dec: pick it up without a relaunch.
+                if let api { Task { await wrapModel.load(api: api) } }
             }
         }
     }
