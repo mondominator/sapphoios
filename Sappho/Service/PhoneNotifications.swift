@@ -121,15 +121,15 @@ final class PhoneNotifications {
 
     /// One small request, and at most one notification.
     func check() async {
-        let current = account
-        guard isOn, authRepository.isAuthenticated, await system.isAllowed() else { return }
+        // The whole check stays with the account it started with.
+        guard isOn, let current = account, authRepository.isAuthenticated, await system.isAllowed() else { return }
         let items: [NotificationItem]
         do {
-            items = try await api.checkNotifications(limit: NotificationDigest.limit)
+            items = try await api.checkNotifications(limit: NotificationDigest.limit, account: current)
         } catch APIError.httpError(statusCode: 401, _, _) {
             // The person has to sign in again. The app says so when it is
             // opened, and checks go on after that.
-            system.cancelCheck()
+            if account == current, isOn { system.cancelCheck() }
             return
         } catch {
             return // Out of reach or restarting: the next check is soon enough.

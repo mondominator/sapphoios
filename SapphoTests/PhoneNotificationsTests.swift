@@ -52,7 +52,12 @@ private final class FakePhone: PhoneNotificationSystem {
 
     var texts: [String] { onScreen.map(\.body) }
 
-    func isAllowed() async -> Bool { allowed }
+    var whenAskedIfAllowed: (() -> Void)?
+
+    func isAllowed() async -> Bool {
+        whenAskedIfAllowed?()
+        return allowed
+    }
     func requestPermission() async -> Bool { allowed }
     func show(id: String, title: String, body: String, userInfo: [String: Any]) async {
         onScreen.append((id, body, userInfo))
@@ -322,6 +327,112 @@ final class PhoneNotificationsTests: XCTestCase {
         await phone.check()
         XCTAssertNil(auth.token)
         XCTAssertNil(auth.refreshToken)
+    }
+
+    // MARK: A check stays with the account it started with
+
+    private let otherServer = URL(string: "https://other.example")!
+
+    private func signInElsewhere() {
+        let user = try! JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":2,"username":"u2","is_admin":0}"#.utf8))
+        auth.store(serverURL: otherServer, token: "theirs", refreshToken: "refresh-theirs", user: user)
+    }
+
+    /// Every request as "host path token"; the first server knows only "new".
+    private func serversThat(
+        onCheck: (() -> Void)? = nil, onRefresh: (() -> Void)? = nil, onReplay: (() -> Void)? = nil
+    ) {
+        MockURLProtocol.capturedRequests = []
+        let items = try! JSONEncoder().encode([bell(1)])
+        MockURLProtocol.requestHandler = { request in
+            let isRefresh = request.url!.path.contains("refresh")
+            let isFirst = request.value(forHTTPHeaderField: "Authorization") == "Bearer token"
+            let isOther = request.url!.host() != "books.example"
+            if !isOther, let meanwhile = isRefresh ? onRefresh : isFirst ? onCheck : onReplay {
+                DispatchQueue.main.sync(execute: meanwhile)
+            }
+            let status = !isRefresh && isFirst ? 401 : 200
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
+                    isRefresh ? Data(#"{"token":"new","refreshToken":"refresh-2"}"#.utf8)
+                        : request.url!.host() == "books.example" ? items : Data("[]".utf8))
+        }
+    }
+
+    private var asked: [String] {
+        MockURLProtocol.capturedRequests.map {
+            "\($0.url!.host()!) \($0.url!.path) \($0.value(forHTTPHeaderField: "Authorization") ?? "-")"
+        }
+    }
+
+    private func assertTheOtherSignInIsUntouched(line: UInt = #line) {
+        XCTAssertEqual(auth.serverURL, otherServer, line: line)
+        XCTAssertEqual(auth.token, "theirs", line: line)
+        XCTAssertEqual(auth.refreshToken, "refresh-theirs", line: line)
+        XCTAssertEqual(system.texts, [], line: line)
+        XCTAssertFalse(phone.isOn, line: line)
+    }
+
+    func testSwitchedDuringTheFirstRequest() async {
+        await turnOn()
+        serversThat(onCheck: { [self] in signInElsewhere() })
+        await phone.check()
+        XCTAssertEqual(asked, ["books.example /api/notifications Bearer token"])
+        assertTheOtherSignInIsUntouched()
+    }
+
+    func testSwitchedDuringTheRefresh() async {
+        await turnOn()
+        serversThat(onRefresh: { [self] in signInElsewhere() })
+        await phone.check()
+        XCTAssertEqual(asked, ["books.example /api/notifications Bearer token", "books.example /api/auth/refresh -"])
+        assertTheOtherSignInIsUntouched()
+    }
+
+    func testSwitchedDuringTheReplay() async {
+        await turnOn()
+        serversThat(onReplay: { [self] in signInElsewhere() })
+        await phone.check()
+        XCTAssertEqual(asked.last, "books.example /api/notifications Bearer new")
+        assertTheOtherSignInIsUntouched()
+    }
+
+    func testTheOtherAccountTurnsItOnDuringTheReplay() async {
+        await turnOn()
+        var turnedOn: Task<Bool, Never>?
+        serversThat(onReplay: { [self] in
+            signInElsewhere()
+            phone.accountChanged()
+            turnedOn = Task { await phone.turnOn() }
+        })
+        await phone.check()
+        _ = await turnedOn?.value
+        XCTAssertEqual(system.texts, [])
+        XCTAssertEqual(defaults.object(forKey: "phoneNotifications.lastId") as? Int, 0, "starts from its own bell")
+    }
+
+    func testSwitchedBeforeTheFirstRequest() async {
+        await turnOn()
+        serversThat()
+        system.whenAskedIfAllowed = { [self] in signInElsewhere() }
+        await phone.check()
+        XCTAssertEqual(asked, [])
+        assertTheOtherSignInIsUntouched()
+    }
+
+    func testSwitchedAndTurnedOnWhileASignInWasRefused() async {
+        await turnOn()
+        serverAnswers { _ in 401 }
+        let answer = MockURLProtocol.requestHandler!
+        MockURLProtocol.requestHandler = { [self] request in
+            DispatchQueue.main.sync {
+                signInElsewhere()
+                phone.accountChanged()
+                system.scheduleCheck()
+            }
+            return try answer(request)
+        }
+        await phone.check()
+        XCTAssertTrue(system.isScheduled, "the checks of the other account go on")
     }
 
     func testNothingWithoutThePhonesPermission() async {

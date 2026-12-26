@@ -34,18 +34,19 @@ enum APIError: Error, LocalizedError {
 /// Serializes token refreshes so that N concurrent 401s trigger only ONE
 /// call to /api/auth/refresh. Late arrivals await the in-flight refresh and
 /// share its result instead of each burning a rotation (which would trip the
-/// backend's reuse detection and kill the whole token family).
+/// backend's reuse detection and kill the whole token family). One per refresh
+/// token, so that nobody waits for the refresh of another sign-in.
 private actor TokenRefreshCoordinator {
-    private var inFlight: Task<String, Error>?
+    private var inFlight: [String: Task<Void, Error>] = [:]
 
-    func refresh(_ operation: @escaping () async throws -> String) async throws -> String {
-        if let inFlight {
-            return try await inFlight.value
+    func refresh(_ refreshToken: String, _ operation: @escaping () async throws -> Void) async throws {
+        if let task = inFlight[refreshToken] {
+            return try await task.value
         }
         let task = Task { try await operation() }
-        inFlight = task
-        defer { inFlight = nil }
-        return try await task.value
+        inFlight[refreshToken] = task
+        defer { inFlight[refreshToken] = nil }
+        try await task.value
     }
 }
 
@@ -68,29 +69,26 @@ class SapphoAPI {
     /// token was obtained (and stored), false if the refresh failed.
     private func attemptRefresh() async -> Bool {
         do {
-            try await refreshSession()
+            guard let current = await authRepository.session else { return false }
+            try await refresh(current)
             return true
         } catch {
             return false
         }
     }
 
-    private func refreshSession() async throws {
-        _ = try await refreshCoordinator.refresh { [weak self] in
+    private func refresh(_ signIn: AuthRepository.Session) async throws {
+        guard let refreshToken = signIn.refreshToken else { throw APIError.notAuthenticated }
+        try await refreshCoordinator.refresh(refreshToken) { [weak self] in
             guard let self else { throw APIError.notAuthenticated }
-            return try await self.performRefresh()
+            try await self.performRefresh(at: signIn.serverURL, refreshToken: refreshToken)
         }
     }
 
-    /// POST /api/auth/refresh with the stored refresh token. Rotates both
-    /// tokens on success. Deliberately does NOT go through `request()`, so a
+    /// POST /api/auth/refresh. Rotates both tokens on success, for the sign-in
+    /// it was made for only. Deliberately does NOT go through `request()`, so a
     /// 401 here can never recurse back into the refresh path.
-    private func performRefresh() async throws -> String {
-        guard let baseURL = authRepository.serverURL,
-              let refreshToken = authRepository.refreshToken else {
-            throw APIError.notAuthenticated
-        }
-
+    private func performRefresh(at baseURL: URL, refreshToken: String) async throws {
         guard let url = URLComponents(url: baseURL.appendingPathComponent("api/auth/refresh"), resolvingAgainstBaseURL: true)?.url else {
             throw APIError.invalidURL
         }
@@ -121,10 +119,11 @@ class SapphoAPI {
         try await MainActor.run {
             // Signed out while the server was answering: the new tokens are
             // for a session that is over, or for somebody else's.
-            guard authRepository.refreshToken == refreshToken else { throw APIError.notAuthenticated }
+            guard authRepository.refreshToken == refreshToken, authRepository.serverURL == baseURL else {
+                throw APIError.notAuthenticated
+            }
             authRepository.updateTokens(token: refreshed.token, refreshToken: refreshed.refreshToken)
         }
-        return refreshed.token
     }
 
     private struct RefreshRequest: Encodable {
@@ -753,32 +752,40 @@ class SapphoAPI {
         ])
     }
 
-    /// The bell for a check in the background, where nobody is waiting. An
+    /// The bell for a check in the background, where nobody is waiting. It
+    /// stays with the account it started with: when that is not the one signed
+    /// in any more, it throws `notAuthenticated` and sends nothing further. An
     /// expired token is renewed, but when the server refuses that, this only
     /// throws a 401: the session stays as it is and nobody is signed out. The
     /// app finds out when it is used.
-    func checkNotifications(limit: Int) async throws -> [NotificationItem] {
-        guard let baseURL = authRepository.serverURL, authRepository.token != nil else {
-            throw APIError.notAuthenticated
+    func checkNotifications(limit: Int, account: String) async throws -> [NotificationItem] {
+        func signIn() async throws -> AuthRepository.Session {
+            guard let current = await authRepository.session, current.accountKey == account else {
+                throw APIError.notAuthenticated
+            }
+            return current
         }
-        var components = URLComponents(url: baseURL.appendingPathComponent("api/notifications"), resolvingAgainstBaseURL: true)
-        components?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
-        guard let url = components?.url else { throw APIError.invalidURL }
 
-        func attempt() async throws -> (status: Int, data: Data) {
+        func attempt(_ signIn: AuthRepository.Session) async throws -> (status: Int, data: Data) {
+            var components = URLComponents(
+                url: signIn.serverURL.appendingPathComponent("api/notifications"), resolvingAgainstBaseURL: true
+            )
+            components?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+            guard let url = components?.url else { throw APIError.invalidURL }
             var request = URLRequest(url: url, timeoutInterval: 15)
             ClientInfo.apply(to: &request)
-            request.setValue("Bearer \(authRepository.token ?? "")", forHTTPHeaderField: "Authorization")
+            request.setValue("Bearer \(signIn.token)", forHTTPHeaderField: "Authorization")
             let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw APIError.invalidResponse }
             return (response.statusCode, data)
         }
 
-        var (status, data) = try await attempt()
-        if status == 401, authRepository.refreshToken != nil {
+        var (status, data) = try await attempt(try await signIn())
+        let expired = try await signIn()
+        if status == 401, expired.refreshToken != nil {
             // Throws the server's refusal, or that it could not be reached.
-            try await refreshSession()
-            (status, data) = try await attempt()
+            try await refresh(expired)
+            (status, data) = try await attempt(try await signIn())
         }
         guard status == 200 else { throw APIError.httpError(statusCode: status, message: nil) }
         return try decoder.decode([NotificationItem].self, from: data)

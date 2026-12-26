@@ -38,6 +38,21 @@ class AuthRepository {
         return "\(serverURL.absoluteString)|\(userId)"
     }
 
+    /// One sign-in as it was at one moment: values that belong together.
+    struct Session {
+        let serverURL: URL
+        let token: String
+        let refreshToken: String?
+        let accountKey: String?
+    }
+
+    /// Read on the main thread, where sign-in and sign-out write.
+    @MainActor
+    var session: Session? {
+        guard let serverURL, let token else { return nil }
+        return Session(serverURL: serverURL, token: token, refreshToken: refreshToken, accountKey: accountKey)
+    }
+
     var isAdmin: Bool {
         currentUser?.isAdminUser ?? currentLoginUser?.isAdminUser ?? false
     }

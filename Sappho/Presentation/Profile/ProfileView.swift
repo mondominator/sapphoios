@@ -488,7 +488,7 @@ struct ProfileView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "gearshape")
                         .font(.sapphoSubheadline)
-                    Text("Playback Settings")
+                    Text("Playback and Notifications")
                         .font(.sapphoDetail)
                 }
                 .foregroundColor(.sapphoTextHigh)
