@@ -32,8 +32,11 @@ final class ListScrollPositionTests: XCTestCase {
         }
         XCTAssertTrue(target.exists && target.isHittable, "could not scroll to Author 30")
 
+        // A tap on a list that is still moving only stops it, so tap again then.
+        let book = app.staticTexts["Book by Author 30"]
         target.tap()
-        XCTAssertTrue(app.staticTexts["Book by Author 30"].waitForExistence(timeout: 5), "author's books not shown")
+        if !book.waitForExistence(timeout: 5), target.exists, target.isHittable { target.tap() }
+        XCTAssertTrue(book.waitForExistence(timeout: 15), "author's books not shown")
 
         app.navigationBars.buttons.element(boundBy: 0).tap()
 

@@ -8,6 +8,7 @@ struct WishlistView: View {
     @State private var store = WishlistStore()
     @State private var newText = ""
     @State private var isAdding = false
+    @State private var linesAdded = 0
     @FocusState private var isFieldFocused: Bool
 
     @State private var editing: WishlistItem?
@@ -91,13 +92,23 @@ struct WishlistView: View {
         Task { _ = await store.remove(item) }
     }
 
+    /// The field stays above the list, so a new line at its end can scroll into view.
     private func content(_ list: Wishlist) -> some View {
-        List {
+        VStack(spacing: 0) {
             addRow
-                .listRowBackground(Color.sapphoBackground)
-                .listRowSeparator(.hidden)
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
+                .padding(EdgeInsets(top: 8, leading: 16, bottom: 12, trailing: 16))
+            ScrollViewReader { scroll in
+                lines(list)
+                    .onChange(of: linesAdded) {
+                        guard let last = list.items.last else { return }
+                        withAnimation { scroll.scrollTo(last.id, anchor: .bottom) }
+                    }
+            }
+        }
+    }
 
+    private func lines(_ list: Wishlist) -> some View {
+        List {
             if list.items.isEmpty {
                 Text("Nothing here yet. Type the name of a book above.")
                     .font(.sapphoBody)
@@ -201,7 +212,10 @@ struct WishlistView: View {
         guard canAdd else { return }
         isAdding = true
         Task {
-            if await store.add(newText) { newText = "" }
+            if await store.add(newText) {
+                newText = ""
+                linesAdded += 1
+            }
             isAdding = false
             isFieldFocused = true
         }
