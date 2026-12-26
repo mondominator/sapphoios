@@ -9,6 +9,15 @@ enum LibraryNavigationView: Hashable {
     case collections
     case readingList
     case allBooks
+    /// From a notification. Every visit is a new one, so that an open wishlist
+    /// loads again.
+    case wishlist(visit: UUID)
+
+    /// The wishlist above the collections: that is where it closes to when it
+    /// is gone or private by then.
+    static func pathToWishlist() -> NavigationPath {
+        NavigationPath([LibraryNavigationView.collections, .wishlist(visit: UUID())])
+    }
 }
 
 enum LibrarySortOption: String, CaseIterable {
@@ -82,6 +91,8 @@ struct LibraryView: View {
                             ReadingListView()
                         case .allBooks:
                             AllBooksView()
+                        case .wishlist(let visit):
+                            WishlistView().id(visit)
                         }
                     }
                     .background(Color.sapphoBackground)

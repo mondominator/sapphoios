@@ -185,6 +185,13 @@ final class AdditionalModelsTests: XCTestCase {
         XCTAssertNil(notification.metadataDict)
     }
 
+    func testOnlyTheWishlistKindLeadsToTheWishlist() throws {
+        for (type, target) in [("wishlist_added", NotificationTarget.wishlist), ("something_new", nil)] {
+            let json = Data(#"{"id": 1, "type": "\#(type)", "title": "T", "message": "M", "metadata": null, "created_at": "2026-12-26 10:00:00", "is_read": 0}"#.utf8)
+            XCTAssertEqual(try decoder.decode(NotificationItem.self, from: json).target, target, type)
+        }
+    }
+
     // MARK: - UnreadCount
 
     func testUnreadCountDecodes() throws {

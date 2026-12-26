@@ -9,6 +9,8 @@ struct NotificationPanel: View {
     @State private var errorMessage: String?
 
     var onMarkedRead: () -> Void = {}
+    /// Called after this sheet has begun to close.
+    var onOpen: (NotificationTarget) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
@@ -53,11 +55,9 @@ struct NotificationPanel: View {
                             ForEach(notifications) { notification in
                                 notificationRow(notification)
                                     .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        Task {
-                                            await markRead(notification)
-                                        }
-                                    }
+                                    .onTapGesture { tap(notification) }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityAddTraits(.isButton)
 
                                 Divider()
                                     .background(Color.white.opacity(0.06))
@@ -148,6 +148,8 @@ struct NotificationPanel: View {
             return "folder.fill"
         case "new_review":
             return "star.fill"
+        case NotificationTarget.wishlistAdded:
+            return "checklist"
         case "system":
             return "gearshape.fill"
         default:
@@ -163,6 +165,8 @@ struct NotificationPanel: View {
             return .orange
         case "new_review":
             return .yellow
+        case NotificationTarget.wishlistAdded:
+            return .sapphoRating
         case "system":
             return .sapphoTextMuted
         default:
@@ -171,17 +175,7 @@ struct NotificationPanel: View {
     }
 
     private func relativeDate(from dateString: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        // Try with fractional seconds first, then without
-        var date = formatter.date(from: dateString)
-        if date == nil {
-            formatter.formatOptions = [.withInternetDateTime]
-            date = formatter.date(from: dateString)
-        }
-
-        guard let parsed = date else { return dateString }
+        guard let parsed = ProgressReconciler.parseServerTimestamp(dateString) else { return dateString }
 
         let now = Date()
         let interval = now.timeIntervalSince(parsed)
@@ -206,6 +200,13 @@ struct NotificationPanel: View {
     }
 
     // MARK: - Actions
+
+    private func tap(_ notification: NotificationItem) {
+        Task { await markRead(notification) }
+        guard let target = notification.target else { return }
+        dismiss()
+        onOpen(target)
+    }
 
     private func loadNotifications() async {
         isLoading = true

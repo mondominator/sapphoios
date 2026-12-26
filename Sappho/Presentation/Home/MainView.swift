@@ -127,9 +127,10 @@ struct MainView: View {
             Text("Are you sure you want to logout?")
         }
         .sheet(isPresented: $showNotificationPanel) {
-            NotificationPanel {
-                Task { await refreshUnreadCount() }
-            }
+            NotificationPanel(
+                onMarkedRead: { Task { await refreshUnreadCount() } },
+                onOpen: open
+            )
         }
         .fullScreenCover(isPresented: $wrapModel.isStoryPresented) {
             if let wrap = wrapModel.wrap {
@@ -332,6 +333,14 @@ struct MainView: View {
     }
 
     // MARK: - Helpers
+
+    private func open(_ target: NotificationTarget) {
+        showProfile = false
+        selectedTab = .library
+        switch target {
+        case .wishlist: libraryNavigationPath = LibraryNavigationView.pathToWishlist()
+        }
+    }
 
     private func refreshUnreadCount() async {
         if let count = try? await api?.getUnreadNotificationCount() {

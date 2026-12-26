@@ -9,7 +9,7 @@ enum UITestLaunch {
     static let pausedMiniPlayer = "-uiTestPausedMiniPlayer"
 
     /// Signed in to a fake library served in-process (`UITestLibraryFixture`):
-    /// 60 authors, one book each.
+    /// 60 authors, one book each, and a wishlist with one line and its notification.
     static let libraryFixture = "-uiTestLibraryFixture"
 
     @MainActor
@@ -71,6 +71,18 @@ final class UITestLibraryFixture: URLProtocol {
                 books = []
             }
             json = ["audiobooks": books, "total": books.count]
+        case "/api/notifications":
+            json = [["id": 5, "type": "wishlist_added", "title": "New on the wishlist",
+                     "message": "Sam added \"Tin Harbour\" to Wishlist",
+                     "created_at": "2026-12-26 10:00:00", "is_read": 0] as [String: Any]]
+        case "/api/notifications/unread-count":
+            json = ["count": 1]
+        case "/api/notifications/5/read":
+            json = ["success": true]
+        case "/api/wishlist":
+            let line: [String: Any] = ["id": 1, "text": "Tin Harbour", "added_by": "Sam", "can_edit": false]
+            json = ["wishlist": ["name": "Wishlist", "is_public": true, "can_manage": false, "items": [line]] as [String: Any],
+                    "can_create": false] as [String: Any]
         default:
             return nil
         }

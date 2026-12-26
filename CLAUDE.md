@@ -212,7 +212,7 @@ All endpoints from the Sappho server, matching Android implementation:
 **Library:** audiobooks, recent, in-progress, finished, up-next
 **Progress:** GET/POST/DELETE progress, chapters
 **Collections:** CRUD, add/remove items
-**Wishlist:** `GET/POST/PUT/DELETE /api/wishlist`, `PUT /api/wishlist/order`, `/api/wishlist/items`. One per server, plain lines of text (`WishlistStore`). A 404 from an older server hides it; it is also absent while private for a non-admin
+**Wishlist:** `GET/POST/PUT/DELETE /api/wishlist`, `PUT /api/wishlist/order`, `/api/wishlist/items`. One per server, plain lines of text (`WishlistStore`). A 404 from an older server hides it; it is also absent while private for a non-admin. A new line is a notification of type `wishlist_added` in the bell; a tap opens the wishlist above Collections, where it closes to when it is gone
 **Favorites:** toggle, list
 **Ratings:** get/set/delete
 **Profile:** get/update, avatar, stats
