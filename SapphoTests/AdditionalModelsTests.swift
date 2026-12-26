@@ -106,6 +106,15 @@ final class AdditionalModelsTests: XCTestCase {
         XCTAssertTrue(detail.books.isEmpty)
     }
 
+    func testNotificationIcons() {
+        for type in ["new_public_collection", "collection_item_added"] {
+            XCTAssertEqual(NotificationPanel.icon(for: type), "folder.fill", type)
+            XCTAssertEqual(NotificationPanel.color(for: type), .orange, type)
+        }
+        XCTAssertEqual(NotificationPanel.color(for: NotificationTarget.wishlistAdded), .sapphoPrimary)
+        XCTAssertEqual(NotificationPanel.icon(for: "something_new"), "bell.fill")
+    }
+
     // MARK: - NotificationItem Decoding
 
     func testNotificationItemDecodes() throws {

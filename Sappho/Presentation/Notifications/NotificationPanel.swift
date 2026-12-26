@@ -106,11 +106,11 @@ struct NotificationPanel: View {
                 .padding(.top, 6)
 
             // Type icon
-            Image(systemName: iconForType(notification.type))
+            Image(systemName: Self.icon(for: notification.type))
                 .font(.sapphoIconTiny)
-                .foregroundColor(colorForType(notification.type))
+                .foregroundColor(Self.color(for: notification.type))
                 .frame(width: 32, height: 32)
-                .background(colorForType(notification.type).opacity(0.15))
+                .background(Self.color(for: notification.type).opacity(0.15))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
             // Content
@@ -140,11 +140,11 @@ struct NotificationPanel: View {
 
     // MARK: - Helpers
 
-    private func iconForType(_ type: String) -> String {
+    static func icon(for type: String) -> String {
         switch type {
         case "new_audiobook":
             return "book.fill"
-        case "collection_shared":
+        case "new_public_collection", "collection_item_added":
             return "folder.fill"
         case "new_review":
             return "star.fill"
@@ -157,16 +157,16 @@ struct NotificationPanel: View {
         }
     }
 
-    private func colorForType(_ type: String) -> Color {
+    static func color(for type: String) -> Color {
         switch type {
         case "new_audiobook":
             return .sapphoPrimary
-        case "collection_shared":
+        case "new_public_collection", "collection_item_added":
             return .orange
         case "new_review":
             return .yellow
         case NotificationTarget.wishlistAdded:
-            return .sapphoRating
+            return .sapphoPrimary
         case "system":
             return .sapphoTextMuted
         default:
