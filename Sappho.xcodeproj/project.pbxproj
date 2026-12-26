@@ -13,6 +13,7 @@
 		06CCCC6A13B73DFE6E972DC5 /* SearchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA1C682221B24D9124ECE67C /* SearchView.swift */; };
 		081DD04A499C4EAB2F065D10 /* ChangePasswordRequiredView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 606EFFAAD96E31A5D57FAE84 /* ChangePasswordRequiredView.swift */; };
 		0A6A12D643CDB9ED0DFABB5A /* CoverURL.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFD97374A1129F14F95A6600 /* CoverURL.swift */; };
+		0B87E26B1333C5FD2C632B19 /* WishlistLineSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F5DDD46C4B67BC8AAB23862 /* WishlistLineSheet.swift */; };
 		0D7D0809F95BC182E1F91EF9 /* WrapPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3334F046DCDFC6EFE5FF275B /* WrapPolicy.swift */; };
 		0E910386749D27DA69B74339 /* PlayerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B193F831F3EF80C680572FD /* PlayerView.swift */; };
 		0FDCEF266D2C84F1BA43C29F /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E33C4FB6DC3423B9A8C4070 /* Theme.swift */; };
@@ -130,6 +131,7 @@
 		1C5C653DEA9849EE3405ACDA /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		1CB9ACC8CC2BD27A815D91C5 /* SeriesListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeriesListView.swift; sourceTree = "<group>"; };
 		1D46C068AC6A4FF3E25B7CEC /* VoiceSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceSearch.swift; sourceTree = "<group>"; };
+		1F5DDD46C4B67BC8AAB23862 /* WishlistLineSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WishlistLineSheet.swift; sourceTree = "<group>"; };
 		1F71A3F506CF26F31C890E74 /* SourceTag.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SourceTag.swift; sourceTree = "<group>"; };
 		237FA51EF9C0FEF3093682DD /* ListeningActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListeningActivity.swift; sourceTree = "<group>"; };
 		25DE00159D27078396D4F96B /* WrapEntryViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WrapEntryViews.swift; sourceTree = "<group>"; };
@@ -302,6 +304,7 @@
 			isa = PBXGroup;
 			children = (
 				1457688F23B8DE3BD1F27069 /* WishlistCard.swift */,
+				1F5DDD46C4B67BC8AAB23862 /* WishlistLineSheet.swift */,
 				0E433F59342ACD366D4F874B /* WishlistSettingsSheet.swift */,
 				DA86876A6CBA023C8707AD05 /* WishlistView.swift */,
 			);
@@ -615,7 +618,6 @@
 				};
 			};
 			buildConfigurationList = 6802687D0FCAB5BA56D083C9 /* Build configuration list for PBXProject "Sappho" */;
-			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -625,6 +627,7 @@
 			mainGroup = 837EF26EADD372F312A101C6;
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
+			productRefGroup = 0D76C3BE7DCAC4C451AB6578 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
@@ -748,6 +751,7 @@
 				8D3298E5DA038BD886B91B42 /* UploadView.swift in Sources */,
 				33C9DC0C89A901A691FAF574 /* VoiceSearch.swift in Sources */,
 				7B290E42423975285F14942D /* WishlistCard.swift in Sources */,
+				0B87E26B1333C5FD2C632B19 /* WishlistLineSheet.swift in Sources */,
 				5553E82DA67B9F42C2856AB2 /* WishlistSettingsSheet.swift in Sources */,
 				9284A628A16FE97C6B2265FA /* WishlistStore.swift in Sources */,
 				BBFC77F3E9DEEB35D3D20530 /* WishlistView.swift in Sources */,

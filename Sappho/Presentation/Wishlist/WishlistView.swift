@@ -6,13 +6,11 @@ struct WishlistView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var store = WishlistStore()
-    @State private var newText = ""
     @State private var isAdding = false
     @State private var linesAdded = 0
     @FocusState private var isFieldFocused: Bool
 
     @State private var editing: WishlistItem?
-    @State private var editText = ""
     @State private var removing: WishlistItem?
     @State private var opened: Wishlist?
     @State private var showDeleteAlert = false
@@ -20,7 +18,7 @@ struct WishlistView: View {
 
     // In three steps: as one expression it is too much for the compiler.
     var body: some View {
-        withLineAlerts
+        withLineForms
             .sheet(item: $opened) { list in
                 WishlistSettingsSheet(store: store, opened: list)
             }
@@ -38,17 +36,16 @@ struct WishlistView: View {
             .task { await load() }
             // Deleted, or made private for this person meanwhile.
             .onChange(of: store.list == nil) { _, isGone in
-                if isGone { dismiss() }
+                guard isGone else { return }
+                editing = nil
+                dismiss()
             }
     }
 
-    private var withLineAlerts: some View {
+    private var withLineForms: some View {
         screen
-            .alert("Edit Line", isPresented: isPresent($editing), presenting: editing) { item in
-                TextField("Book or author", text: $editText)
-                Button("Cancel", role: .cancel) { }
-                Button("Save") { save(item) }
-                    .disabled(WishlistStore.trim(editText).isEmpty)
+            .sheet(item: $editing) { item in
+                WishlistLineSheet(store: store, item: item)
             }
             .alert("Remove this line?", isPresented: isPresent($removing), presenting: removing) { item in
                 Button("Cancel", role: .cancel) { }
@@ -62,6 +59,10 @@ struct WishlistView: View {
         Group {
             if let list = store.list {
                 content(list)
+            } else if let reason = store.loadError {
+                ErrorView(message: "The wishlist could not be loaded. \(reason)") {
+                    Task { await load() }
+                }
             } else {
                 LoadingView()
             }
@@ -74,18 +75,15 @@ struct WishlistView: View {
         .toolbar { toolbar }
     }
 
-    /// Offline, no list, or an older server: there is nothing to show here.
+    /// No list, or an older server: there is nothing to show here. Offline, the
+    /// screen says so.
     private func load() async {
         await store.load(from: api)
-        if store.list == nil { dismiss() }
+        if store.list == nil && store.loadError == nil { dismiss() }
     }
 
     private func deleteList() {
         Task { _ = await store.delete() }
-    }
-
-    private func save(_ item: WishlistItem) {
-        Task { _ = await store.edit(item, text: editText) }
     }
 
     private func remove(_ item: WishlistItem) {
@@ -140,7 +138,7 @@ struct WishlistView: View {
         WishlistRow(
             item: item,
             showsName: showsName,
-            onEdit: { startEditing(item) },
+            onEdit: { editing = item },
             onRemove: { removing = item }
         )
         .listRowBackground(Color.sapphoSurface)
@@ -149,7 +147,7 @@ struct WishlistView: View {
 
     private var addRow: some View {
         HStack(spacing: 12) {
-            TextField("Add a book or author", text: $newText)
+            TextField("Add a book or author", text: $store.newText)
                 .font(.sapphoBody)
                 .foregroundColor(.sapphoTextHigh)
                 .focused($isFieldFocused)
@@ -205,25 +203,17 @@ struct WishlistView: View {
         }
     }
 
-    private var canAdd: Bool { !WishlistStore.trim(newText).isEmpty && !isAdding }
+    private var canAdd: Bool { !WishlistStore.trim(store.newText).isEmpty && !isAdding }
 
-    /// The text is cleared only once it is saved, and the field stays ready.
+    /// The field stays ready for the next line.
     private func add() {
         guard canAdd else { return }
         isAdding = true
         Task {
-            if await store.add(newText) {
-                newText = ""
-                linesAdded += 1
-            }
+            if await store.addNewText() { linesAdded += 1 }
             isAdding = false
             isFieldFocused = true
         }
-    }
-
-    private func startEditing(_ item: WishlistItem) {
-        editText = item.text
-        editing = item
     }
 
     private func move(from source: IndexSet, to destination: Int) {

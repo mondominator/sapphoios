@@ -11,14 +11,25 @@ final class WishlistStore {
     private(set) var canCreate = false
     /// Why the last change failed, in the server's words.
     var error: String?
+    /// Why there is nothing on screen. Nil as soon as the server has answered.
+    private(set) var loadError: String?
+    /// The text in the field for a new line.
+    var newText = ""
 
     private var api: SapphoAPI?
+    /// Counts saved changes, to notice a load that is older than one of them.
+    private var changesSaved = 0
+    /// Adds that failed: the text, and the lines there were when it was sent.
+    /// Only the answer may have been lost, so the line can be there all the same.
+    private var unconfirmed: [String: Set<Int>] = [:]
 
     /// A failed load keeps what is on screen.
     func load(from api: SapphoAPI?) async {
         self.api = api ?? self.api
-        if let response = try? await self.api?.getWishlist() {
-            show(response)
+        do {
+            try await reload()
+        } catch {
+            if list == nil { loadError = error.localizedDescription }
         }
     }
 
@@ -42,17 +53,44 @@ final class WishlistStore {
         }
     }
 
+    /// Adds what is in the field. The field is cleared once that is saved,
+    /// unless something else was typed meanwhile.
+    func addNewText() async -> Bool {
+        let sent = newText
+        guard await add(sent) else { return false }
+        if newText == sent { newText = "" }
+        return true
+    }
+
+    /// Never adds a line twice because an answer got lost: after a failure, the
+    /// list decides whether it was saved.
     func add(_ text: String) async -> Bool {
-        await attempt { self.list?.items.append(try await $0.addWishlistItem(text: Self.trim(text))) }
+        guard let api else { return false }
+        let line = Self.oneSpaced(text)
+        error = nil
+        do {
+            if unconfirmed[line] != nil {
+                try await reload()
+                if isSavedAfterAll(line) { return true }
+            }
+            unconfirmed[line] = unconfirmed[line] ?? Set(list?.items.map(\.id) ?? [])
+            put(try await api.addWishlistItem(text: Self.trim(text)))
+            unconfirmed[line] = nil
+            changesSaved += 1
+            return true
+        } catch {
+            await load(from: api)
+            if isSavedAfterAll(line) { return true }
+            self.error = error.localizedDescription
+            return false
+        }
     }
 
     func edit(_ item: WishlistItem, text: String) async -> Bool {
         if Self.trim(text) == item.text { return true }
         return await attempt { api in
             let saved = try await api.updateWishlistItem(id: item.id, text: Self.trim(text))
-            if let index = self.list?.items.firstIndex(where: { $0.id == saved.id }) {
-                self.list?.items[index] = saved
-            }
+            if self.list?.items.contains(where: { $0.id == saved.id }) == true { self.put(saved) }
         }
     }
 
@@ -74,9 +112,51 @@ final class WishlistStore {
         text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// The server stores any run of spaces as one.
+    private static func oneSpaced(_ text: String) -> String {
+        text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
     private func show(_ response: WishlistResponse) {
         list = response.wishlist
         canCreate = response.canCreate
+        loadError = nil
+    }
+
+    /// A list that was on its way while a change was saved may lack that change,
+    /// so it is loaded again.
+    private func reload() async throws {
+        guard let api else { return }
+        while true {
+            let before = changesSaved
+            let response = try await api.getWishlist()
+            if changesSaved == before { return show(response) }
+        }
+    }
+
+    /// By id: a reload may have shown this line already.
+    private func put(_ item: WishlistItem) {
+        if let index = list?.items.firstIndex(where: { $0.id == item.id }) {
+            list?.items[index] = item
+        } else {
+            list?.items.append(item)
+        }
+    }
+
+    /// Whether the list has a new line of this person with the text of a failed add.
+    private func isSavedAfterAll(_ line: String) -> Bool {
+        guard let known = unconfirmed[line], let list else { return false }
+        let isThere = list.items.contains {
+            !known.contains($0.id) && Self.oneSpaced($0.text) == line && isMine($0, in: list)
+        }
+        if isThere { unconfirmed[line] = nil }
+        return isThere
+    }
+
+    /// Only an admin may edit other people's lines too; then the name decides.
+    private func isMine(_ item: WishlistItem, in list: Wishlist) -> Bool {
+        guard item.canEdit, list.canManage, let name = api?.signedInName else { return item.canEdit }
+        return item.addedBy == name
     }
 
     private func attempt(_ change: (SapphoAPI) async throws -> Void) async -> Bool {
@@ -84,6 +164,7 @@ final class WishlistStore {
         error = nil
         do {
             try await change(api)
+            changesSaved += 1
             return true
         } catch {
             await load(from: api)

@@ -62,6 +62,13 @@ class SapphoAPI {
         self.decoder = JSONDecoder()
     }
 
+    /// The signed-in person's name as the server shows it to others.
+    var signedInName: String? {
+        let displayName = authRepository.currentUser?.displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let displayName, !displayName.isEmpty { return displayName }
+        return authRepository.currentUser?.username ?? authRepository.currentLoginUser?.username
+    }
+
     // MARK: - Token Refresh
 
     /// Attempt a single-flight token refresh. Returns true if a fresh access

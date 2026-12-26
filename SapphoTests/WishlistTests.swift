@@ -39,7 +39,8 @@ final class WishlistTests: XCTestCase {
             )
         )
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [MockURLProtocol.self]
+        config.protocolClasses = [SlowAnswers.self]
+        SlowAnswers.reset()
         api = SapphoAPI(authRepository: authRepo, session: URLSession(configuration: config))
         store = WishlistStore()
         changes = []
@@ -57,6 +58,7 @@ final class WishlistTests: XCTestCase {
 
     override func tearDown() async throws {
         authRepo.clear()
+        SlowAnswers.reset()
         MockURLProtocol.reset()
     }
 
@@ -196,5 +198,170 @@ final class WishlistTests: XCTestCase {
         XCTAssertFalse(added)
         XCTAssertEqual(store.error, "Wishlist not found")
         XCTAssertNil(store.list)
+    }
+
+    // MARK: - Slow and lost answers
+
+    /// The list with one more line at its end.
+    private func wishlist(with id: Int, _ text: String, by name: String, canManage: Bool = false) -> String {
+        wishlist(canManage: canManage).replacingOccurrences(
+            of: #""can_edit": false}]"#,
+            with: #""can_edit": false}, {"id": \#(id), "text": "\#(text)", "added_by": "\#(name)", "can_edit": true}]"#
+        )
+    }
+    private var adds: Int { changes.filter { $0.hasPrefix("POST /api/wishlist/items") }.count }
+
+    func testALineWhoseAnswerWasLostIsNotAddedAgain() async {
+        answers["GET /api/wishlist"] = (200, wishlist(canManage: false))
+        await load()
+        answers["POST /api/wishlist/items"] = (504, "{}")
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "test"))
+        store.newText = "Red  Kite "
+        let added = await store.addNewText()
+        XCTAssertTrue(added)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(store.newText, "")
+        XCTAssertEqual(texts.last, "Red Kite")
+        XCTAssertEqual(adds, 1)
+    }
+
+    func testWhileTheListCannotBeLoadedTheNextAddLooksFirst() async {
+        await load()
+        answers["POST /api/wishlist/items"] = (504, "{}")
+        answers["GET /api/wishlist"] = (504, "{}")
+        let lost = await store.add("Red Kite")
+        XCTAssertFalse(lost)
+        XCTAssertNotNil(store.error)
+        // Still unknown: nothing is sent.
+        let unknown = await store.add("Red Kite")
+        XCTAssertFalse(unknown)
+        XCTAssertNotNil(store.error)
+        XCTAssertEqual(adds, 1)
+
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "test", canManage: true))
+        let found = await store.add("Red Kite")
+        XCTAssertTrue(found)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(adds, 1)
+
+        // Wanted a second time, now that the first one is known.
+        answers["POST /api/wishlist/items"] = (201, #"{"id": 5, "text": "Red Kite", "can_edit": true}"#)
+        let again = await store.add("Red Kite")
+        XCTAssertTrue(again)
+        XCTAssertEqual(adds, 2)
+    }
+
+    func testOnlyANewLineOfThisPersonCountsAsSaved() async {
+        await load()
+        answers["POST /api/wishlist/items"] = (504, "{}")
+        // An old line with the same text, then a new one by somebody else.
+        let old = await store.add("Tin Harbour")
+        XCTAssertFalse(old)
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "Bob", canManage: true))
+        let others = await store.add("Red Kite")
+        XCTAssertFalse(others)
+        answers["POST /api/wishlist/items"] = (201, #"{"id": 5, "text": "Red Kite", "can_edit": true}"#)
+        let sent = await store.add("Red Kite")
+        XCTAssertTrue(sent)
+        XCTAssertEqual(adds, 3)
+    }
+
+    func testTextTypedDuringASlowAddStays() async {
+        await load()
+        store.newText = "First"
+        answers["POST /api/wishlist/items"] = (201, #"{"id": 4, "text": "First", "can_edit": true}"#)
+        let adding = Task { await store.addNewText() }
+        await SlowAnswers.hold("POST /api/wishlist/items")
+        store.newText = "Second"
+        SlowAnswers.release()
+        let added = await adding.value
+        XCTAssertTrue(added)
+        XCTAssertEqual(store.newText, "Second")
+    }
+
+    func testAReloadDuringASlowAddShowsTheLineOnce() async {
+        await load()
+        answers["POST /api/wishlist/items"] = (201, #"{"id": 4, "text": "New", "can_edit": true}"#)
+        let adding = Task { await store.add("New") }
+        await SlowAnswers.hold("POST /api/wishlist/items")
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "New", by: "test", canManage: true))
+        await load()
+        SlowAnswers.release()
+        _ = await adding.value
+        XCTAssertEqual(store.list?.items.map(\.id), [1, 2, 3, 4])
+    }
+
+    func testAReloadOlderThanAnAddDoesNotHideTheLine() async {
+        await load()
+        answers["POST /api/wishlist/items"] = (201, #"{"id": 4, "text": "New", "can_edit": true}"#)
+        let reloading = Task { await load() }
+        await SlowAnswers.hold("GET /api/wishlist")
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "New", by: "test", canManage: true))
+        _ = await store.add("New")
+        SlowAnswers.release()
+        await reloading.value
+        XCTAssertEqual(store.list?.items.map(\.id), [1, 2, 3, 4])
+    }
+
+    func testOfflineSaysWhyThereIsNothing() async {
+        let list = answers["GET /api/wishlist"]!
+        answers["GET /api/wishlist"] = (503, #"{"error": "The server is starting"}"#)
+        await load()
+        XCTAssertNil(store.list)
+        XCTAssertEqual(store.loadError, "The server is starting")
+        answers["GET /api/wishlist"] = list
+        await load()
+        XCTAssertNil(store.loadError)
+        XCTAssertNotNil(store.list)
+    }
+}
+
+/// Answers like `MockURLProtocol`. A test can hold one answer back, made when the
+/// request came in, and do something else meanwhile.
+private final class SlowAnswers: URLProtocol {
+    private static let lock = NSLock()
+    private static var held: String?
+    private static var answer: (() -> Void)?
+
+    static func reset() {
+        lock.withLock {
+            held = nil
+            answer = nil
+        }
+    }
+
+    /// Call right after starting the request, before anything else can run.
+    @MainActor
+    static func hold(_ key: String) async {
+        lock.withLock { held = key }
+        while lock.withLock({ answer == nil }) { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    static func release() {
+        let deliver = lock.withLock {
+            defer { answer = nil }
+            return answer
+        }
+        deliver?()
+    }
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        guard let (response, data) = try? MockURLProtocol.requestHandler?(request) else { return }
+        let deliver = { [self] in
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: data)
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        let isHeld = Self.lock.withLock {
+            guard Self.held == "\(request.httpMethod!) \(request.url!.path)" else { return false }
+            Self.held = nil
+            Self.answer = deliver
+            return true
+        }
+        if !isHeld { deliver() }
     }
 }
