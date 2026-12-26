@@ -866,6 +866,14 @@ struct CollectionDetail: Codable, Identifiable {
     }
 }
 
+extension CollectionDetail {
+    var summary: Collection {
+        Collection(id: id, name: name, description: description, userId: userId, bookCount: books.count,
+                   firstCover: nil, bookIds: nil, isPublic: isPublic, isOwner: isOwner,
+                   creatorUsername: creatorUsername, createdAt: createdAt, updatedAt: updatedAt)
+    }
+}
+
 // MARK: - Collection for Book (checking which collections contain a book)
 struct CollectionForBook: Codable, Identifiable {
     let id: Int
@@ -960,26 +968,37 @@ struct NotificationItem: Codable, Identifiable {
         case isRead = "is_read"
     }
 
-    var metadataDict: [String: Any]? {
-        guard let data = metadata?.data(using: .utf8) else { return nil }
-        return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-    }
-
     var isUnread: Bool {
         isRead == 0
     }
 
     var target: NotificationTarget? {
-        type == NotificationTarget.wishlistAdded ? .wishlist : nil
+        NotificationTarget(type: type, metadata: metadata)
     }
 }
 
 /// Where a tap on a notification leads.
 enum NotificationTarget: Equatable {
     case wishlist
+    case book(id: Int)
+    case collection(id: Int)
 
     /// The kind of a notification about new lines on the server's wishlist.
     static let wishlistAdded = "wishlist_added"
+
+    /// Nil for a kind this app does not know, or one that leads nowhere.
+    init?(type: String, metadata: String?) {
+        let ids = (try? JSONSerialization.jsonObject(with: Data((metadata ?? "").utf8))) as? [String: Any]
+        if type == Self.wishlistAdded {
+            self = .wishlist
+        } else if let id = ids?["audiobook_id"] as? Int, id > 0 {
+            self = .book(id: id)
+        } else if let id = ids?["collection_id"] as? Int, id > 0 {
+            self = .collection(id: id)
+        } else {
+            return nil
+        }
+    }
 }
 
 struct UnreadCount: Codable {

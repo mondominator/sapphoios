@@ -157,47 +157,19 @@ final class AdditionalModelsTests: XCTestCase {
         XCTAssertEqual(notification.isRead, 1)
     }
 
-    func testNotificationMetadataDict() throws {
-        let json = """
-        {
-            "id": 1,
-            "type": "test",
-            "title": "Test",
-            "message": "Test",
-            "metadata": "{\\"book_id\\": 42, \\"action\\": \\"added\\"}",
-            "created_at": "2024-01-01T00:00:00Z",
-            "is_read": 0
-        }
-        """.data(using: .utf8)!
-
-        let notification = try decoder.decode(NotificationItem.self, from: json)
-        let dict = notification.metadataDict
-
-        XCTAssertNotNil(dict)
-        XCTAssertEqual(dict?["book_id"] as? Int, 42)
-        XCTAssertEqual(dict?["action"] as? String, "added")
-    }
-
-    func testNotificationMetadataDictNilForNilMetadata() throws {
-        let json = """
-        {
-            "id": 1,
-            "type": "test",
-            "title": "Test",
-            "message": "Test",
-            "created_at": "2024-01-01T00:00:00Z",
-            "is_read": 0
-        }
-        """.data(using: .utf8)!
-
-        let notification = try decoder.decode(NotificationItem.self, from: json)
-        XCTAssertNil(notification.metadataDict)
-    }
-
-    func testOnlyTheWishlistKindLeadsToTheWishlist() throws {
-        for (type, target) in [("wishlist_added", NotificationTarget.wishlist), ("something_new", nil)] {
-            let json = Data(#"{"id": 1, "type": "\#(type)", "title": "T", "message": "M", "metadata": null, "created_at": "2026-12-26 10:00:00", "is_read": 0}"#.utf8)
-            XCTAssertEqual(try decoder.decode(NotificationItem.self, from: json).target, target, type)
+    func testWhereANotificationLeads() {
+        let cases: [(type: String, metadata: String?, target: NotificationTarget?)] = [
+            ("wishlist_added", nil, .wishlist),
+            ("new_audiobook", #"{"audiobook_id":7}"#, .book(id: 7)),
+            ("new_public_collection", #"{"collection_id":3}"#, .collection(id: 3)),
+            ("collection_item_added", #"{"collection_id":3,"audiobook_id":7}"#, .book(id: 7)),
+            ("something_new", nil, nil),
+            ("something_new", "x", nil),
+            ("something_new", "[]", nil),
+            ("new_audiobook", #"{"audiobook_id":null}"#, nil),
+        ]
+        for (type, metadata, target) in cases {
+            XCTAssertEqual(NotificationTarget(type: type, metadata: metadata), target, "\(type) \(metadata ?? "nil")")
         }
     }
 

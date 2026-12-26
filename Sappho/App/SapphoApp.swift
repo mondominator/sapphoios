@@ -6,6 +6,7 @@ struct SapphoApp: App {
     @State private var authRepository: AuthRepository
     @State private var api: SapphoAPI
     @State private var audioPlayer: AudioPlayerService
+    @State private var phoneNotifications: PhoneNotifications
 
     init() {
         // UIDevice is main-thread API; capture the name once for the
@@ -18,6 +19,8 @@ struct SapphoApp: App {
         _authRepository = State(initialValue: repo)
         _api = State(initialValue: apiInstance)
         _audioPlayer = State(initialValue: playerInstance)
+        let phoneNotificationsInstance = PhoneNotifications(api: apiInstance, authRepository: repo)
+        _phoneNotifications = State(initialValue: phoneNotificationsInstance)
 
         // Configure the player's API reference eagerly so it's ready
         // before any caller (including CarPlay's didConnect, which can
@@ -36,7 +39,12 @@ struct SapphoApp: App {
         DownloadManager.shared.configure(api: apiInstance)
 
         // Populate ServiceLocator so non-SwiftUI classes (e.g. CarPlaySceneDelegate) can access services
-        ServiceLocator.shared.configure(api: apiInstance, audioPlayer: playerInstance, authRepository: repo)
+        ServiceLocator.shared.configure(
+            api: apiInstance,
+            audioPlayer: playerInstance,
+            authRepository: repo,
+            phoneNotifications: phoneNotificationsInstance
+        )
 
         // Start reachability monitoring at launch so the Home screen already
         // knows the connection state before it decides whether to load the feed.
@@ -50,6 +58,7 @@ struct SapphoApp: App {
             RootView()
                 .environment(authRepository)
                 .environment(audioPlayer)
+                .environment(phoneNotifications)
                 .environment(\.sapphoAPI, api)
                 .preferredColorScheme(.dark)
                 .task {
@@ -70,6 +79,8 @@ struct SapphoApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 audioPlayer.handleAppDidBecomeActive()
+            } else if newPhase == .background {
+                phoneNotifications.scheduleNextCheck()
             }
         }
     }

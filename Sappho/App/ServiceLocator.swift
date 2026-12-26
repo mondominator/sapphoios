@@ -13,6 +13,7 @@ final class ServiceLocator: @unchecked Sendable {
     private var _api: SapphoAPI?
     private var _audioPlayer: AudioPlayerService?
     private var _authRepository: AuthRepository?
+    private var _phoneNotifications: PhoneNotifications?
 
     var isConfigured: Bool {
         queue.sync { _isConfigured }
@@ -39,11 +40,21 @@ final class ServiceLocator: @unchecked Sendable {
         }
     }
 
-    func configure(api: SapphoAPI, audioPlayer: AudioPlayerService, authRepository: AuthRepository) {
+    var phoneNotifications: PhoneNotifications? {
+        queue.sync { _phoneNotifications }
+    }
+
+    func configure(
+        api: SapphoAPI,
+        audioPlayer: AudioPlayerService,
+        authRepository: AuthRepository,
+        phoneNotifications: PhoneNotifications? = nil
+    ) {
         queue.sync {
             self._api = api
             self._audioPlayer = audioPlayer
             self._authRepository = authRepository
+            self._phoneNotifications = phoneNotifications
             self._isConfigured = true
         }
     }

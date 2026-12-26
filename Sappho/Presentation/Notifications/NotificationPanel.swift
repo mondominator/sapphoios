@@ -3,6 +3,9 @@ import SwiftUI
 struct NotificationPanel: View {
     @Environment(\.sapphoAPI) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(PhoneNotifications.self) private var phoneNotifications
+
+    private static let limit = 50
 
     @State private var notifications: [NotificationItem] = []
     @State private var isLoading = true
@@ -212,8 +215,9 @@ struct NotificationPanel: View {
         isLoading = true
         errorMessage = nil
         do {
-            notifications = try await api?.getNotifications() ?? []
+            notifications = try await api?.getNotifications(limit: Self.limit) ?? []
             isLoading = false
+            await phoneNotifications.bellSeen(notifications, limit: Self.limit)
         } catch {
             errorMessage = error.localizedDescription
             isLoading = false
@@ -229,6 +233,7 @@ struct NotificationPanel: View {
                 notifications[index].isRead = 1
             }
             onMarkedRead()
+            await phoneNotifications.read(notification.id)
         } catch {
             // Silently fail - non-critical
         }
@@ -237,6 +242,7 @@ struct NotificationPanel: View {
     private func markAllRead() async {
         do {
             try await api?.markAllNotificationsRead()
+            phoneNotifications.allRead()
             if let updated = try? await api?.getNotifications() {
                 notifications = updated
             }

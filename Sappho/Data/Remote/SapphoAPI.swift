@@ -68,13 +68,17 @@ class SapphoAPI {
     /// token was obtained (and stored), false if the refresh failed.
     private func attemptRefresh() async -> Bool {
         do {
-            _ = try await refreshCoordinator.refresh { [weak self] in
-                guard let self else { throw APIError.notAuthenticated }
-                return try await self.performRefresh()
-            }
+            try await refreshSession()
             return true
         } catch {
             return false
+        }
+    }
+
+    private func refreshSession() async throws {
+        _ = try await refreshCoordinator.refresh { [weak self] in
+            guard let self else { throw APIError.notAuthenticated }
+            return try await self.performRefresh()
         }
     }
 
@@ -114,7 +118,10 @@ class SapphoAPI {
         }
 
         let refreshed = try decoder.decode(RefreshResponse.self, from: data)
-        await MainActor.run {
+        try await MainActor.run {
+            // Signed out while the server was answering: the new tokens are
+            // for a session that is over, or for somebody else's.
+            guard authRepository.refreshToken == refreshToken else { throw APIError.notAuthenticated }
             authRepository.updateTokens(token: refreshed.token, refreshToken: refreshed.refreshToken)
         }
         return refreshed.token
@@ -744,6 +751,37 @@ class SapphoAPI {
         try await request("api/notifications", queryItems: [
             URLQueryItem(name: "limit", value: String(limit))
         ])
+    }
+
+    /// The bell for a check in the background, where nobody is waiting. An
+    /// expired token is renewed, but when the server refuses that, this only
+    /// throws a 401: the session stays as it is and nobody is signed out. The
+    /// app finds out when it is used.
+    func checkNotifications(limit: Int) async throws -> [NotificationItem] {
+        guard let baseURL = authRepository.serverURL, authRepository.token != nil else {
+            throw APIError.notAuthenticated
+        }
+        var components = URLComponents(url: baseURL.appendingPathComponent("api/notifications"), resolvingAgainstBaseURL: true)
+        components?.queryItems = [URLQueryItem(name: "limit", value: String(limit))]
+        guard let url = components?.url else { throw APIError.invalidURL }
+
+        func attempt() async throws -> (status: Int, data: Data) {
+            var request = URLRequest(url: url, timeoutInterval: 15)
+            ClientInfo.apply(to: &request)
+            request.setValue("Bearer \(authRepository.token ?? "")", forHTTPHeaderField: "Authorization")
+            let (data, response) = try await session.data(for: request)
+            guard let response = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            return (response.statusCode, data)
+        }
+
+        var (status, data) = try await attempt()
+        if status == 401, authRepository.refreshToken != nil {
+            // Throws the server's refusal, or that it could not be reached.
+            try await refreshSession()
+            (status, data) = try await attempt()
+        }
+        guard status == 200 else { throw APIError.httpError(statusCode: status, message: nil) }
+        return try decoder.decode([NotificationItem].self, from: data)
     }
 
     func getUnreadNotificationCount() async throws -> UnreadCount {

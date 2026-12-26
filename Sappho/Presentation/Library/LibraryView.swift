@@ -12,11 +12,17 @@ enum LibraryNavigationView: Hashable {
     /// From a notification. Every visit is a new one, so that an open wishlist
     /// loads again.
     case wishlist(visit: UUID)
+    case book(id: Int)
+    case collection(id: Int)
 
-    /// The wishlist above the collections: that is where it closes to when it
-    /// is gone or private by then.
-    static func pathToWishlist() -> NavigationPath {
-        NavigationPath([LibraryNavigationView.collections, .wishlist(visit: UUID())])
+    /// The wishlist opens above the collections: that is where it closes to
+    /// when it is gone or private by then.
+    static func path(to target: NotificationTarget) -> NavigationPath {
+        switch target {
+        case .wishlist: NavigationPath([LibraryNavigationView.collections, .wishlist(visit: UUID())])
+        case .collection(let id): NavigationPath([LibraryNavigationView.collections, .collection(id: id)])
+        case .book(let id): NavigationPath([LibraryNavigationView.book(id: id)])
+        }
     }
 }
 
@@ -93,6 +99,10 @@ struct LibraryView: View {
                             AllBooksView()
                         case .wishlist(let visit):
                             WishlistView().id(visit)
+                        case .book(let id):
+                            NotifiedBookView(id: id).id(id)
+                        case .collection(let id):
+                            NotifiedCollectionView(id: id).id(id)
                         }
                     }
                     .background(Color.sapphoBackground)

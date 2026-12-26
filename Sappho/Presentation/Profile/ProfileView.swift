@@ -820,6 +820,8 @@ struct SettingsView: View {
             } footer: {
                 Text("Streams books in small segments at speech quality to use less data. On cellular, segments are always used so playback starts quickly. Downloaded books are not affected. Applies the next time a book starts.")
             }
+
+            PhoneNotificationsSection()
         }
         .scrollContentBackground(.hidden)
         .background(Color.sapphoBackground)
