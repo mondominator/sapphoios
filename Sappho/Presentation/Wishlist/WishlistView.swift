@@ -17,7 +17,47 @@ struct WishlistView: View {
     @State private var showDeleteAlert = false
     @State private var editMode: EditMode = .inactive
 
+    // In three steps: as one expression it is too much for the compiler.
     var body: some View {
+        withLineAlerts
+            .sheet(item: $opened) { list in
+                WishlistSettingsSheet(store: store, opened: list)
+            }
+            .alert("Delete Wishlist?", isPresented: $showDeleteAlert) {
+                Button("Cancel", role: .cancel) { }
+                Button("Delete", role: .destructive, action: deleteList)
+            } message: {
+                Text("All its lines are deleted too. This cannot be undone.")
+            }
+            .alert("Something went wrong", isPresented: isPresent($store.error)) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(store.error ?? "")
+            }
+            .task { await load() }
+            // Deleted, or made private for this person meanwhile.
+            .onChange(of: store.list == nil) { _, isGone in
+                if isGone { dismiss() }
+            }
+    }
+
+    private var withLineAlerts: some View {
+        screen
+            .alert("Edit Line", isPresented: isPresent($editing), presenting: editing) { item in
+                TextField("Book or author", text: $editText)
+                Button("Cancel", role: .cancel) { }
+                Button("Save") { save(item) }
+                    .disabled(WishlistStore.trim(editText).isEmpty)
+            }
+            .alert("Remove this line?", isPresented: isPresent($removing), presenting: removing) { item in
+                Button("Cancel", role: .cancel) { }
+                Button("Remove", role: .destructive) { remove(item) }
+            } message: { item in
+                Text(item.text)
+            }
+    }
+
+    private var screen: some View {
         Group {
             if let list = store.list {
                 content(list)
@@ -31,50 +71,24 @@ struct WishlistView: View {
         .toolbarBackground(Color.sapphoBackground, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar { toolbar }
-        .sheet(item: $opened) { list in
-            WishlistSettingsSheet(store: store, opened: list)
-        }
-        .alert("Edit Line", isPresented: isPresent($editing), presenting: editing) { item in
-            TextField("Book or author", text: $editText)
-            Button("Cancel", role: .cancel) { }
-            Button("Save") {
-                Task { _ = await store.edit(item, text: editText) }
-            }
-            .disabled(WishlistStore.trim(editText).isEmpty)
-        }
-        .alert("Remove this line?", isPresented: isPresent($removing), presenting: removing) { item in
-            Button("Cancel", role: .cancel) { }
-            Button("Remove", role: .destructive) {
-                Task { _ = await store.remove(item) }
-            }
-        } message: { item in
-            Text(item.text)
-        }
-        .alert("Delete Wishlist?", isPresented: $showDeleteAlert) {
-            Button("Cancel", role: .cancel) { }
-            Button("Delete", role: .destructive) {
-                Task { _ = await store.delete() }
-            }
-        } message: {
-            Text("All its lines are deleted too. This cannot be undone.")
-        }
-        .alert("Something went wrong", isPresented: isPresent($store.error)) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text(store.error ?? "")
-        }
-        .task {
-            await store.load(from: api)
-            // Offline, or the server failed: there is nothing to show here.
-            if !store.hasLoaded { dismiss() }
-        }
-        .onChange(of: store.list == nil) { _, isGone in
-            // Deleted, or made private for this person meanwhile.
-            if isGone { dismiss() }
-        }
-        .onChange(of: store.hasLoaded) {
-            if store.list == nil { dismiss() }
-        }
+    }
+
+    /// Offline, no list, or an older server: there is nothing to show here.
+    private func load() async {
+        await store.load(from: api)
+        if store.list == nil { dismiss() }
+    }
+
+    private func deleteList() {
+        Task { _ = await store.delete() }
+    }
+
+    private func save(_ item: WishlistItem) {
+        Task { _ = await store.edit(item, text: editText) }
+    }
+
+    private func remove(_ item: WishlistItem) {
+        Task { _ = await store.remove(item) }
     }
 
     private func content(_ list: Wishlist) -> some View {
@@ -95,14 +109,7 @@ struct WishlistView: View {
             }
 
             ForEach(list.items) { item in
-                WishlistRow(
-                    item: item,
-                    showsName: list.isPublic,
-                    onEdit: { startEditing(item) },
-                    onRemove: { removing = item }
-                )
-                    .listRowBackground(Color.sapphoSurface)
-                    .listRowSeparatorTint(.sapphoBorder)
+                row(item, showsName: list.isPublic)
             }
             .onMove(perform: list.canManage ? move : nil)
 
@@ -116,6 +123,17 @@ struct WishlistView: View {
         .scrollContentBackground(.hidden)
         .environment(\.editMode, $editMode)
         .refreshable { await store.load(from: api) }
+    }
+
+    private func row(_ item: WishlistItem, showsName: Bool) -> some View {
+        WishlistRow(
+            item: item,
+            showsName: showsName,
+            onEdit: { startEditing(item) },
+            onRemove: { removing = item }
+        )
+        .listRowBackground(Color.sapphoSurface)
+        .listRowSeparatorTint(.sapphoBorder)
     }
 
     private var addRow: some View {

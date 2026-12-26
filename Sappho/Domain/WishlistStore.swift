@@ -9,7 +9,6 @@ final class WishlistStore {
     /// Nil: there is none, it is private for this person, or the server is too old.
     private(set) var list: Wishlist?
     private(set) var canCreate = false
-    private(set) var hasLoaded = false
     /// Why the last change failed, in the server's words.
     var error: String?
 
@@ -78,7 +77,6 @@ final class WishlistStore {
     private func show(_ response: WishlistResponse) {
         list = response.wishlist
         canCreate = response.canCreate
-        hasLoaded = true
     }
 
     private func attempt(_ change: (SapphoAPI) async throws -> Void) async -> Bool {

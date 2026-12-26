@@ -96,7 +96,6 @@ final class WishlistTests: XCTestCase {
         await load()
         XCTAssertNil(store.list)
         XCTAssertFalse(store.canCreate)
-        XCTAssertTrue(store.hasLoaded, "a 404 is an answer, not a failure")
         XCTAssertNil(store.error)
     }
 
