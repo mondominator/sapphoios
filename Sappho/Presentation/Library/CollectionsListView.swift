@@ -10,6 +10,8 @@ struct CollectionsListView: View {
     @State private var newCollectionName = ""
     @State private var newCollectionDescription = ""
     @State private var newCollectionIsPublic = false
+    @State private var wishlist = WishlistStore()
+    @State private var showCreateWishlist = false
 
     var body: some View {
         Group {
@@ -19,7 +21,7 @@ struct CollectionsListView: View {
                 ErrorView(message: error) {
                     Task { await loadData() }
                 }
-            } else if collections.isEmpty {
+            } else if collections.isEmpty && wishlist.list == nil {
                 VStack(spacing: 16) {
                     EmptyStateView(
                         icon: "folder",
@@ -30,26 +32,34 @@ struct CollectionsListView: View {
                         showCreateSheet = true
                     }
                     .buttonStyle(SapphoPrimaryButtonStyle())
+                    if wishlist.canCreate {
+                        Button("Create Wishlist") {
+                            showCreateWishlist = true
+                        }
+                        .font(.sapphoSubheadline)
+                        .foregroundColor(.sapphoPrimary)
+                        .padding(.vertical, 12)
+                    }
                 }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        // Create new collection button
-                        Button {
+                        CreateRow(title: "Create New Collection") {
                             showCreateSheet = true
-                        } label: {
-                            HStack {
-                                Image(systemName: "plus.circle.fill")
-                                    .font(.sapphoIconSmall)
-                                    .foregroundColor(.sapphoPrimary)
-                                Text("Create New Collection")
-                                    .font(.sapphoSubheadline)
-                                    .foregroundColor(.sapphoPrimary)
-                                Spacer()
+                        }
+                        if wishlist.canCreate {
+                            CreateRow(title: "Create Wishlist") {
+                                showCreateWishlist = true
                             }
-                            .padding(16)
-                            .background(Color.sapphoSurface)
-                            .cornerRadius(12)
+                        }
+
+                        if let list = wishlist.list {
+                            NavigationLink {
+                                WishlistView()
+                            } label: {
+                                WishlistCard(wishlist: list)
+                            }
+                            .buttonStyle(.plain)
                         }
 
                         ForEach(collections) { collection in
@@ -86,6 +96,9 @@ struct CollectionsListView: View {
                 }
             )
         }
+        .sheet(isPresented: $showCreateWishlist) {
+            WishlistSettingsSheet(store: wishlist)
+        }
         .alert("Something went wrong", isPresented: Binding(
             get: { actionError != nil },
             set: { if !$0 { actionError = nil } }
@@ -101,6 +114,8 @@ struct CollectionsListView: View {
 
     private func loadData() async {
         load.begin()
+        // Collections do not depend on it: an older server has no wishlist.
+        async let wishlistLoaded: Void = wishlist.load(from: api)
 
         do {
             collections = try await api?.getCollections() ?? []
@@ -108,6 +123,7 @@ struct CollectionsListView: View {
             load.failed(error.localizedDescription)
         }
 
+        await wishlistLoaded
         load.end()
     }
 
@@ -132,6 +148,27 @@ struct CollectionsListView: View {
         newCollectionName = ""
         newCollectionDescription = ""
         newCollectionIsPublic = false
+    }
+}
+
+private struct CreateRow: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: "plus.circle.fill")
+                    .font(.sapphoIconSmall)
+                Text(title)
+                    .font(.sapphoSubheadline)
+                Spacer()
+            }
+            .foregroundColor(.sapphoPrimary)
+            .padding(16)
+            .background(Color.sapphoSurface)
+            .cornerRadius(12)
+        }
     }
 }
 
@@ -246,7 +283,7 @@ struct CreateCollectionSheet: View {
                 Section {
                     Toggle("Public Collection", isOn: $isPublic)
                 } footer: {
-                    Text("Public collections can be viewed and added to by other users.")
+                    Text("Public collections can be viewed by other users.")
                 }
             }
             .scrollContentBackground(.hidden)

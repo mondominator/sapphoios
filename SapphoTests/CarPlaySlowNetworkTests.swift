@@ -120,6 +120,7 @@ final class FakeServer: @unchecked Sendable {
 
     var requests: [URLRequest] { lock.lock(); defer { lock.unlock() }; return _requests }
     var maxInFlight: Int { lock.lock(); defer { lock.unlock() }; return _maxInFlight }
+    func resetMaxInFlight() { lock.lock(); _maxInFlight = inFlight.count; lock.unlock() }
 
     func answeredCount(_ pathSuffix: String) -> Int {
         lock.lock(); defer { lock.unlock() }
@@ -702,6 +703,8 @@ final class CarPlayProviderSlowLinkTests: XCTestCase {
         // One row of covers: only the covers it can show are fetched, at the
         // shelf size, a few at a time.
         let visible = min(20, CPMaximumNumberOfGridImages)
+        // The feed's four requests may all have been under way at once.
+        server.resetMaxInFlight()
         let coversDone = server.expectation("visible covers answered") { $0.answeredCount("/cover") >= visible }
         let provider = CarPlayContentProvider(api: api, coverLoader: CoverThumbnailLoader(session: server.session()))
         let sections = provider.homeSections(store: store, onSelect: { _ in }, onOpenShelf: { _, _ in }, onRetry: {})
