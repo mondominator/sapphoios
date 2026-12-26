@@ -44,7 +44,11 @@ final class WishlistTests: XCTestCase {
         api = SapphoAPI(authRepository: authRepo, session: URLSession(configuration: config))
         store = WishlistStore()
         changes = []
-        answers = ["GET /api/wishlist": (200, wishlist())]
+        // The app does not know the display name until it asks for the profile.
+        answers = [
+            "GET /api/wishlist": (200, wishlist()),
+            "GET /api/profile": (200, #"{"id": 1, "username": "test", "display_name": " Ann Lee ", "is_admin": 1}"#)
+        ]
         MockURLProtocol.requestHandler = { [unowned self] request in
             let key = "\(request.httpMethod!) \(request.url!.path)"
             if request.httpMethod != "GET" {
@@ -238,7 +242,7 @@ final class WishlistTests: XCTestCase {
         XCTAssertNotNil(store.error)
         XCTAssertEqual(adds, 1)
 
-        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "test", canManage: true))
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "Ann Lee", canManage: true))
         let found = await store.add("Red Kite")
         XCTAssertTrue(found)
         XCTAssertNil(store.error)
@@ -264,6 +268,33 @@ final class WishlistTests: XCTestCase {
         let sent = await store.add("Red Kite")
         XCTAssertTrue(sent)
         XCTAssertEqual(adds, 3)
+    }
+
+    func testAnAdminsOwnLineIsKnownByTheNameTheServerShows() async {
+        await load()
+        answers["POST /api/wishlist/items"] = (504, "{}")
+        answers["GET /api/wishlist"] = (200, wishlist(with: 4, "Red Kite", by: "Ann Lee", canManage: true))
+        let profile = answers["GET /api/profile"]!
+        answers["GET /api/profile"] = (504, "{}")
+        let unknown = await store.add("Red Kite")
+        XCTAssertFalse(unknown)
+        // Whose line it is cannot be told yet: nothing is sent.
+        let stillUnknown = await store.add("Red Kite")
+        XCTAssertFalse(stillUnknown)
+        XCTAssertEqual(adds, 1)
+
+        answers["GET /api/profile"] = profile
+        let found = await store.add("Red Kite")
+        XCTAssertTrue(found)
+        XCTAssertNil(store.error)
+        XCTAssertEqual(adds, 1)
+
+        // Without a display name, the server shows the username.
+        answers["GET /api/profile"] = (200, #"{"id": 1, "username": "test", "display_name": null, "is_admin": 1}"#)
+        answers["GET /api/wishlist"] = (200, wishlist(with: 5, "Salt Road", by: "test", canManage: true))
+        let byUsername = await store.add("Salt Road")
+        XCTAssertTrue(byUsername)
+        XCTAssertEqual(adds, 2)
     }
 
     func testTextTypedDuringASlowAddStays() async {

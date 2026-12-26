@@ -71,7 +71,7 @@ final class WishlistStore {
         do {
             if unconfirmed[line] != nil {
                 try await reload()
-                if isSavedAfterAll(line) { return true }
+                if try await isSavedAfterAll(line) { return true }
             }
             unconfirmed[line] = unconfirmed[line] ?? Set(list?.items.map(\.id) ?? [])
             put(try await api.addWishlistItem(text: Self.trim(text)))
@@ -80,7 +80,7 @@ final class WishlistStore {
             return true
         } catch {
             await load(from: api)
-            if isSavedAfterAll(line) { return true }
+            if (try? await isSavedAfterAll(line)) == true { return true }
             self.error = error.localizedDescription
             return false
         }
@@ -144,19 +144,22 @@ final class WishlistStore {
     }
 
     /// Whether the list has a new line of this person with the text of a failed add.
-    private func isSavedAfterAll(_ line: String) -> Bool {
-        guard let known = unconfirmed[line], let list else { return false }
-        let isThere = list.items.contains {
-            !known.contains($0.id) && Self.oneSpaced($0.text) == line && isMine($0, in: list)
+    private func isSavedAfterAll(_ line: String) async throws -> Bool {
+        guard let api, let known = unconfirmed[line], let list else { return false }
+        var candidates = list.items.filter {
+            $0.canEdit && !known.contains($0.id) && Self.oneSpaced($0.text) == line
         }
-        if isThere { unconfirmed[line] = nil }
-        return isThere
-    }
-
-    /// Only an admin may edit other people's lines too; then the name decides.
-    private func isMine(_ item: WishlistItem, in list: Wishlist) -> Bool {
-        guard item.canEdit, list.canManage, let name = api?.signedInName else { return item.canEdit }
-        return item.addedBy == name
+        // Only an admin may edit other people's lines too; then the name decides,
+        // as the server shows it. The app may not know the display name yet.
+        if list.canManage && !candidates.isEmpty {
+            let profile = try await api.getProfile()
+            let displayName = Self.trim(profile.displayName ?? "")
+            let name = displayName.isEmpty ? profile.username : displayName
+            candidates.removeAll { $0.addedBy != name }
+        }
+        if candidates.isEmpty { return false }
+        unconfirmed[line] = nil
+        return true
     }
 
     private func attempt(_ change: (SapphoAPI) async throws -> Void) async -> Bool {
