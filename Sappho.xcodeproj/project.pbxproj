@@ -618,6 +618,7 @@
 				};
 			};
 			buildConfigurationList = 6802687D0FCAB5BA56D083C9 /* Build configuration list for PBXProject "Sappho" */;
+			compatibilityVersion = "Xcode 14.0";
 			developmentRegion = en;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -627,7 +628,6 @@
 			mainGroup = 837EF26EADD372F312A101C6;
 			minimizedProjectReferenceProxies = 1;
 			preferredProjectObjectVersion = 77;
-			productRefGroup = 0D76C3BE7DCAC4C451AB6578 /* Products */;
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
