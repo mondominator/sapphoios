@@ -65,18 +65,6 @@ class SapphoAPI {
 
     // MARK: - Token Refresh
 
-    /// Attempt a single-flight token refresh. Returns true if a fresh access
-    /// token was obtained (and stored), false if the refresh failed.
-    private func attemptRefresh() async -> Bool {
-        do {
-            guard let current = await authRepository.session else { return false }
-            try await refresh(current)
-            return true
-        } catch {
-            return false
-        }
-    }
-
     private func refresh(_ signIn: AuthRepository.Session) async throws {
         guard let refreshToken = signIn.refreshToken else { throw APIError.notAuthenticated }
         try await refreshCoordinator.refresh(refreshToken) { [weak self] in
@@ -136,58 +124,11 @@ class SapphoAPI {
         _ endpoint: String,
         method: String = "GET",
         body: Encodable? = nil,
-        queryItems: [URLQueryItem]? = nil,
-        isRetry: Bool = false
+        queryItems: [URLQueryItem]? = nil
     ) async throws -> T {
-        guard let baseURL = authRepository.serverURL else {
-            throw APIError.notAuthenticated
-        }
-
-        var urlComponents = URLComponents(url: baseURL.appendingPathComponent(endpoint), resolvingAgainstBaseURL: true)
-        urlComponents?.queryItems = queryItems?.filter { $0.value != nil }
-
-        guard let url = urlComponents?.url else {
-            throw APIError.invalidURL
-        }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        ClientInfo.apply(to: &request)
-
-        if let token = authRepository.token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
-        if let body = body {
-            request.httpBody = try JSONEncoder().encode(body)
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw APIError.networkError(error)
-        }
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-
-        // A 401 on an expired access token: try refreshing once, then replay
-        // the original request. Only 401 (not 403) is refreshable, and only if
-        // we actually hold a refresh token and haven't already retried.
-        if httpResponse.statusCode == 401, !isRetry, authRepository.refreshToken != nil {
-            if await attemptRefresh() {
-                return try await self.request(endpoint, method: method, body: body, queryItems: queryItems, isRetry: true)
-            }
-            await MainActor.run { authRepository.clearToken() }
-            throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
-        }
-
-        try await checkStatus(httpResponse, data: data, retriedWithFreshToken: isRetry)
-
+        let data = try await authorized(
+            endpoint, method: method, body: try body.map { try JSONEncoder().encode($0) }, queryItems: queryItems
+        )
         do {
             return try decoder.decode(T.self, from: data)
         } catch {
@@ -202,56 +143,96 @@ class SapphoAPI {
         }
     }
 
-    private func requestVoid(
+    private func requestVoid(_ endpoint: String, method: String = "GET", body: Encodable? = nil) async throws {
+        _ = try await authorized(endpoint, method: method, body: try body.map { try JSONEncoder().encode($0) })
+    }
+
+    /// Every authenticated request. It stays with the sign-in it started with:
+    /// address and token are taken together, and when somebody else is signed
+    /// in by the time the server refuses the token, it ends there with
+    /// `notAuthenticated` and leaves the new sign-in alone.
+    ///
+    /// A 401 on an expired access token: refresh once, then replay. Only 401
+    /// (not 403) is refreshable.
+    private func authorized(
         _ endpoint: String,
-        method: String = "GET",
-        body: Encodable? = nil,
-        isRetry: Bool = false
-    ) async throws {
-        guard let baseURL = authRepository.serverURL else {
-            throw APIError.notAuthenticated
-        }
+        method: String,
+        contentType: String = "application/json",
+        body: Data? = nil,
+        queryItems: [URLQueryItem]? = nil,
+        send: ((URLRequest) async throws -> (Data, URLResponse))? = nil
+    ) async throws -> Data {
+        guard let started = await authRepository.session else { throw APIError.notAuthenticated }
 
-        // Match request<T>: appendingPathComponent preserves any subpath in the
-        // server URL (e.g. https://host/sappho), whereas URL(string:relativeTo:)
-        // resolves relative to the host root and drops it (RFC 3986).
-        let url = baseURL.appendingPathComponent(endpoint)
+        // appendingPathComponent preserves any subpath in the server URL (e.g.
+        // https://host/sappho), whereas URL(string:relativeTo:) resolves
+        // relative to the host root and drops it (RFC 3986).
+        var components = URLComponents(
+            url: started.serverURL.appendingPathComponent(endpoint), resolvingAgainstBaseURL: true
+        )
+        components?.queryItems = queryItems?.filter { $0.value != nil }
+        guard let url = components?.url else { throw APIError.invalidURL }
 
-        var request = URLRequest(url: url)
-        request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        ClientInfo.apply(to: &request)
+        func attempt(_ signIn: AuthRepository.Session) async throws -> (response: HTTPURLResponse, data: Data) {
+            var request = URLRequest(url: url)
+            request.httpMethod = method
+            request.setValue(contentType, forHTTPHeaderField: "Content-Type")
+            ClientInfo.apply(to: &request)
+            request.setValue("Bearer \(signIn.token)", forHTTPHeaderField: "Authorization")
 
-        if let token = authRepository.token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
-        if let body = body {
-            request.httpBody = try JSONEncoder().encode(body)
-        }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.data(for: request)
-        } catch {
-            throw APIError.networkError(error)
-        }
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-
-        // See request<T>: refresh once on a 401, then replay.
-        if httpResponse.statusCode == 401, !isRetry, authRepository.refreshToken != nil {
-            if await attemptRefresh() {
-                return try await self.requestVoid(endpoint, method: method, body: body, isRetry: true)
+            let data: Data
+            let response: URLResponse
+            do {
+                if let send {
+                    (data, response) = try await send(request)
+                } else {
+                    request.httpBody = body
+                    (data, response) = try await session.data(for: request)
+                }
+            } catch {
+                throw APIError.networkError(error)
             }
-            await MainActor.run { authRepository.clearToken() }
-            throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
+            guard let response = response as? HTTPURLResponse else { throw APIError.invalidResponse }
+            return (response, data)
         }
 
-        try await checkStatus(httpResponse, data: data, retriedWithFreshToken: isRetry)
+        /// The same sign-in as it is now: its tokens may have been renewed.
+        func current() async throws -> AuthRepository.Session {
+            guard let now = await authRepository.session, now.isSameSignIn(as: started) else {
+                throw APIError.notAuthenticated
+            }
+            return now
+        }
+
+        var used = started
+        var (response, data) = try await attempt(used)
+        var retried = false
+        if response.statusCode == 401 {
+            let expired = try await current()
+            if expired.refreshToken != nil {
+                do {
+                    try await refresh(expired)
+                } catch {
+                    try await endSession(expired)
+                    throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
+                }
+                used = try await current()
+                (response, data) = try await attempt(used)
+                retried = true
+            }
+        }
+        try await checkStatus(response, data: data, signIn: used, retriedWithFreshToken: retried)
+        return data
+    }
+
+    /// Signs out when `signIn` is still the one in use, and throws
+    /// `notAuthenticated` when it is not.
+    @MainActor
+    private func endSession(_ signIn: AuthRepository.Session) throws {
+        guard let now = authRepository.session, now.isSameSignIn(as: signIn) else { throw APIError.notAuthenticated }
+        // Renewed by another request in the meantime: it goes on.
+        guard now.token == signIn.token else { return }
+        authRepository.clearToken()
     }
 
     /// Non-2xx handling shared by every authenticated request.
@@ -262,17 +243,20 @@ class SapphoAPI {
     /// and clearing the token on it trapped must-change-password users in a
     /// login loop. A must_change_password 403 instead raises the flag that
     /// shows the change-password screen.
-    private func checkStatus(_ httpResponse: HTTPURLResponse, data: Data, retriedWithFreshToken: Bool) async throws {
+    private func checkStatus(_ httpResponse: HTTPURLResponse, data: Data, signIn: AuthRepository.Session, retriedWithFreshToken: Bool) async throws {
         let status = httpResponse.statusCode
         guard !(200..<300 ~= status) else { return }
 
         if AuthFailurePolicy.shouldClearSession(statusCode: status, retriedWithFreshToken: retriedWithFreshToken) {
-            await MainActor.run { authRepository.clearToken() }
+            try await endSession(signIn)
             throw APIError.httpError(statusCode: status, message: "Session expired. Please log in again.")
         }
 
         if AuthFailurePolicy.isPasswordChangeRequired(statusCode: status, body: data) {
-            await MainActor.run { authRepository.setMustChangePassword(true) }
+            await MainActor.run {
+                guard authRepository.session?.isSameSignIn(as: signIn) == true else { return }
+                authRepository.setMustChangePassword(true)
+            }
         }
 
         let body = try? JSONDecoder().decode(ErrorResponse.self, from: data)
@@ -304,66 +288,19 @@ class SapphoAPI {
         }
     }
 
-    /// Shared primitive for authorized multipart uploads. Mirrors `request<T>`
-    /// semantics exactly: a 401 (never 403) triggers a single-flight token
-    /// refresh and replays the upload once at most. Reports real byte-level
-    /// progress via a task-specific delegate when `onProgress` is provided.
+    /// Shared primitive for authorized multipart uploads: `authorized` with
+    /// real byte-level progress via a task-specific delegate when `onProgress`
+    /// is provided.
     private func authorizedUpload(
         endpoint: String,
         contentType: String,
         body: Data,
-        onProgress: (@MainActor (Double) -> Void)? = nil,
-        isRetry: Bool = false
+        onProgress: (@MainActor (Double) -> Void)? = nil
     ) async throws -> Data {
-        guard let baseURL = authRepository.serverURL else {
-            throw APIError.notAuthenticated
-        }
-
-        // appendingPathComponent preserves any subpath in the server URL
-        // (URL(string:relativeTo:) would drop it — see requestVoid).
-        let url = baseURL.appendingPathComponent(endpoint)
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(contentType, forHTTPHeaderField: "Content-Type")
-        ClientInfo.apply(to: &request)
-
-        if let token = authRepository.token {
-            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        }
-
         let delegate = onProgress.map { UploadProgressDelegate(onProgress: $0) }
-
-        let data: Data
-        let response: URLResponse
-        do {
-            (data, response) = try await session.upload(for: request, from: body, delegate: delegate)
-        } catch {
-            throw APIError.networkError(error)
+        return try await authorized(endpoint, method: "POST", contentType: contentType) { [session] request in
+            try await session.upload(for: request, from: body, delegate: delegate)
         }
-
-        guard let httpResponse = response as? HTTPURLResponse else {
-            throw APIError.invalidResponse
-        }
-
-        // See request<T>: refresh once on a 401, then replay.
-        if httpResponse.statusCode == 401, !isRetry, authRepository.refreshToken != nil {
-            if await attemptRefresh() {
-                return try await authorizedUpload(
-                    endpoint: endpoint,
-                    contentType: contentType,
-                    body: body,
-                    onProgress: onProgress,
-                    isRetry: true
-                )
-            }
-            await MainActor.run { authRepository.clearToken() }
-            throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
-        }
-
-        try await checkStatus(httpResponse, data: data, retriedWithFreshToken: isRetry)
-
-        return data
     }
 
     // MARK: - Authentication

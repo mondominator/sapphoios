@@ -44,6 +44,11 @@ class AuthRepository {
         let token: String
         let refreshToken: String?
         let accountKey: String?
+
+        /// The same person on the same server; the tokens may have been renewed.
+        func isSameSignIn(as other: Session) -> Bool {
+            serverURL == other.serverURL && accountKey == other.accountKey
+        }
     }
 
     /// Read on the main thread, where sign-in and sign-out write.

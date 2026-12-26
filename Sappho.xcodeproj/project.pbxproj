@@ -21,6 +21,7 @@
 		1AB0EBED08F741E738AC9AEB /* EditChaptersSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59BC76742B0724C35087E33F /* EditChaptersSheet.swift */; };
 		1B42CAD163F811E799879EAC /* WrapFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB5980C85E5F23EF61607915 /* WrapFixture.swift */; };
 		1EDD95FC9FD5F0FE4C7B1D69 /* WishlistTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4FBD7F90720FDCA2ED856A0C /* WishlistTests.swift */; };
+		1F99CB70138F42BC88D569BE /* SignInSwitchTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F4D8F53C8E4AB80746CE6B7 /* SignInSwitchTests.swift */; };
 		2226CEB65C0998C1818527C0 /* AuditRegressionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6338B805BDF6B62345BA2E8 /* AuditRegressionTests.swift */; };
 		2859B566C552A8D7E7ACE6E7 /* CarPlaySlowNetworkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C94A814F560399B4CD884C9B /* CarPlaySlowNetworkTests.swift */; };
 		2C2D64491F55265555C0F187 /* StreamingPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF6518760E4E73E33C7F284D /* StreamingPolicy.swift */; };
@@ -166,6 +167,7 @@
 		5A1756CE74D9A130FBBEA152 /* SapphoAPIExtendedTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SapphoAPIExtendedTests.swift; sourceTree = "<group>"; };
 		5D91D7F7D8671C620261ADB0 /* ModelsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelsTests.swift; sourceTree = "<group>"; };
 		5F45DCB33D32E30D66D44B8C /* GenresListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GenresListView.swift; sourceTree = "<group>"; };
+		5F4D8F53C8E4AB80746CE6B7 /* SignInSwitchTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SignInSwitchTests.swift; sourceTree = "<group>"; };
 		606EFFAAD96E31A5D57FAE84 /* ChangePasswordRequiredView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChangePasswordRequiredView.swift; sourceTree = "<group>"; };
 		63E2BE66C142F5887E8B4E49 /* NotificationDigest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationDigest.swift; sourceTree = "<group>"; };
 		657E1B7511077F283C3F1972 /* AuthRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthRepository.swift; sourceTree = "<group>"; };
@@ -267,6 +269,7 @@
 				5A1756CE74D9A130FBBEA152 /* SapphoAPIExtendedTests.swift */,
 				92A7B4B85D1B873A962F0E99 /* SapphoAPITests.swift */,
 				33D2946F4578FC723BC29859 /* ServiceLocatorTests.swift */,
+				5F4D8F53C8E4AB80746CE6B7 /* SignInSwitchTests.swift */,
 				C32CE08DC50BB3ADA8E7FA55 /* StreamingPolicyTests.swift */,
 				CDC789BCF8DF3C30809172BA /* TimeFormattingTests.swift */,
 				A3BE69665E5CB852F94F8FEF /* VoiceSearchTests.swift */,
@@ -692,6 +695,7 @@
 				461A5143F1925B6CC0EE41E4 /* SapphoAPIExtendedTests.swift in Sources */,
 				CA42CA79E15EA0B0C21B489C /* SapphoAPITests.swift in Sources */,
 				55F6F6C561631CB993484FAC /* ServiceLocatorTests.swift in Sources */,
+				1F99CB70138F42BC88D569BE /* SignInSwitchTests.swift in Sources */,
 				C4FE6DA5347BD0125EBE665C /* StreamingPolicyTests.swift in Sources */,
 				459D2C04835EDF737F6CADE7 /* TimeFormattingTests.swift in Sources */,
 				7C1A1F66AB65CC21FDB0B3B1 /* VoiceSearchTests.swift in Sources */,
