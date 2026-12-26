@@ -673,6 +673,52 @@ struct Collection: Codable, Identifiable {
     }
 }
 
+// MARK: - Wishlist
+/// The server's one wishlist: plain lines of text for books people would like.
+/// Not a collection, and never compared with the library.
+struct Wishlist: Codable, Equatable {
+    var name: String
+    var isPublic: Bool
+    /// An admin: may rename, publish, order and delete it, and change any line.
+    let canManage: Bool
+    var items: [WishlistItem]
+
+    enum CodingKeys: String, CodingKey {
+        case name, items
+        case isPublic = "is_public"
+        case canManage = "can_manage"
+    }
+}
+
+struct WishlistItem: Codable, Identifiable, Equatable {
+    let id: Int
+    let text: String
+    /// Display name of the person who added it; nil once their account is gone.
+    let addedBy: String?
+    let canEdit: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case id, text
+        case addedBy = "added_by"
+        case canEdit = "can_edit"
+    }
+}
+
+/// `GET /api/wishlist`. `wishlist` is nil when there is none, or when it is
+/// private and this person is not an admin.
+struct WishlistResponse: Codable, Equatable {
+    var wishlist: Wishlist?
+    let canCreate: Bool
+
+    enum CodingKeys: String, CodingKey {
+        case wishlist
+        case canCreate = "can_create"
+    }
+
+    /// What an older server (404) amounts to: nothing to show, nothing to make.
+    static let nothing = WishlistResponse(wishlist: nil, canCreate: false)
+}
+
 // MARK: - Favorite Response
 struct FavoriteResponse: Codable {
     let success: Bool

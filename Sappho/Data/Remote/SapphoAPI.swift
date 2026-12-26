@@ -629,6 +629,46 @@ class SapphoAPI {
         try await request("api/collections/for-book/\(audiobookId)")
     }
 
+    // MARK: - Wishlist
+
+    /// Older servers have no wishlist and answer 404.
+    func getWishlist() async throws -> WishlistResponse {
+        do {
+            return try await request("api/wishlist")
+        } catch APIError.httpError(statusCode: 404, _, _) {
+            return .nothing
+        }
+    }
+
+    func createWishlist(name: String, isPublic: Bool) async throws -> WishlistResponse {
+        try await request("api/wishlist", method: "POST", body: WishlistSettingsRequest(name: name, isPublic: isPublic))
+    }
+
+    /// Only the values given are sent, so the others keep what the server has.
+    func updateWishlist(name: String? = nil, isPublic: Bool? = nil) async throws -> WishlistResponse {
+        try await request("api/wishlist", method: "PUT", body: WishlistSettingsRequest(name: name, isPublic: isPublic))
+    }
+
+    func deleteWishlist() async throws {
+        try await requestVoid("api/wishlist", method: "DELETE")
+    }
+
+    func reorderWishlist(itemIds: [Int]) async throws {
+        try await requestVoid("api/wishlist/order", method: "PUT", body: WishlistOrderRequest(order: itemIds))
+    }
+
+    func addWishlistItem(text: String) async throws -> WishlistItem {
+        try await request("api/wishlist/items", method: "POST", body: WishlistItemRequest(text: text))
+    }
+
+    func updateWishlistItem(id: Int, text: String) async throws -> WishlistItem {
+        try await request("api/wishlist/items/\(id)", method: "PUT", body: WishlistItemRequest(text: text))
+    }
+
+    func removeWishlistItem(id: Int) async throws {
+        try await requestVoid("api/wishlist/items/\(id)", method: "DELETE")
+    }
+
     // MARK: - Profile
 
     func getProfile() async throws -> User {
@@ -1039,6 +1079,25 @@ private struct CreateCollectionRequest: Codable {
         case name, description
         case isPublic = "is_public"
     }
+}
+
+/// A nil value is left out of the JSON.
+private struct WishlistSettingsRequest: Codable {
+    let name: String?
+    let isPublic: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+        case isPublic = "is_public"
+    }
+}
+
+private struct WishlistItemRequest: Codable {
+    let text: String
+}
+
+private struct WishlistOrderRequest: Codable {
+    let order: [Int]
 }
 
 private struct AddToCollectionRequest: Codable {
