@@ -273,7 +273,7 @@ final class SapphoAPITests: XCTestCase {
     func testHTTP401ClearsAuthRepository() async {
         MockURLProtocol.requestHandler = { request in
             let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
-            return (response, Data())
+            return (response, Data(#"{"error":"Invalid or expired token"}"#.utf8))
         }
 
         XCTAssertTrue(authRepo.isAuthenticated)
@@ -374,7 +374,7 @@ final class SapphoAPITests: XCTestCase {
         // Everything 401 — including the refresh call (refresh token is dead).
         MockURLProtocol.requestHandler = { request in
             let response = HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!
-            return (response, Data())
+            return (response, Data(#"{"error":"Invalid or expired refresh token"}"#.utf8))
         }
 
         do {
