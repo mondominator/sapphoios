@@ -968,6 +968,18 @@ struct NotificationItem: Codable, Identifiable {
     var isUnread: Bool {
         isRead == 0
     }
+
+    var target: NotificationTarget? {
+        type == NotificationTarget.wishlistAdded ? .wishlist : nil
+    }
+}
+
+/// Where a tap on a notification leads.
+enum NotificationTarget: Equatable {
+    case wishlist
+
+    /// The kind of a notification about new lines on the server's wishlist.
+    static let wishlistAdded = "wishlist_added"
 }
 
 struct UnreadCount: Codable {

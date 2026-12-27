@@ -106,6 +106,15 @@ final class AdditionalModelsTests: XCTestCase {
         XCTAssertTrue(detail.books.isEmpty)
     }
 
+    func testNotificationIcons() {
+        for type in ["new_public_collection", "collection_item_added"] {
+            XCTAssertEqual(NotificationPanel.icon(for: type), "folder.fill", type)
+            XCTAssertEqual(NotificationPanel.color(for: type), .orange, type)
+        }
+        XCTAssertEqual(NotificationPanel.color(for: NotificationTarget.wishlistAdded), .sapphoPrimary)
+        XCTAssertEqual(NotificationPanel.icon(for: "something_new"), "bell.fill")
+    }
+
     // MARK: - NotificationItem Decoding
 
     func testNotificationItemDecodes() throws {
@@ -183,6 +192,13 @@ final class AdditionalModelsTests: XCTestCase {
 
         let notification = try decoder.decode(NotificationItem.self, from: json)
         XCTAssertNil(notification.metadataDict)
+    }
+
+    func testOnlyTheWishlistKindLeadsToTheWishlist() throws {
+        for (type, target) in [("wishlist_added", NotificationTarget.wishlist), ("something_new", nil)] {
+            let json = Data(#"{"id": 1, "type": "\#(type)", "title": "T", "message": "M", "metadata": null, "created_at": "2026-12-26 10:00:00", "is_read": 0}"#.utf8)
+            XCTAssertEqual(try decoder.decode(NotificationItem.self, from: json).target, target, type)
+        }
     }
 
     // MARK: - UnreadCount

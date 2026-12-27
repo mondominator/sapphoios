@@ -9,6 +9,8 @@ struct NotificationPanel: View {
     @State private var errorMessage: String?
 
     var onMarkedRead: () -> Void = {}
+    /// Called after this sheet has begun to close.
+    var onOpen: (NotificationTarget) -> Void = { _ in }
 
     var body: some View {
         NavigationStack {
@@ -53,11 +55,9 @@ struct NotificationPanel: View {
                             ForEach(notifications) { notification in
                                 notificationRow(notification)
                                     .contentShape(Rectangle())
-                                    .onTapGesture {
-                                        Task {
-                                            await markRead(notification)
-                                        }
-                                    }
+                                    .onTapGesture { tap(notification) }
+                                    .accessibilityElement(children: .combine)
+                                    .accessibilityAddTraits(.isButton)
 
                                 Divider()
                                     .background(Color.white.opacity(0.06))
@@ -106,11 +106,11 @@ struct NotificationPanel: View {
                 .padding(.top, 6)
 
             // Type icon
-            Image(systemName: iconForType(notification.type))
+            Image(systemName: Self.icon(for: notification.type))
                 .font(.sapphoIconTiny)
-                .foregroundColor(colorForType(notification.type))
+                .foregroundColor(Self.color(for: notification.type))
                 .frame(width: 32, height: 32)
-                .background(colorForType(notification.type).opacity(0.15))
+                .background(Self.color(for: notification.type).opacity(0.15))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
 
             // Content
@@ -140,14 +140,16 @@ struct NotificationPanel: View {
 
     // MARK: - Helpers
 
-    private func iconForType(_ type: String) -> String {
+    static func icon(for type: String) -> String {
         switch type {
         case "new_audiobook":
             return "book.fill"
-        case "collection_shared":
+        case "new_public_collection", "collection_item_added":
             return "folder.fill"
         case "new_review":
             return "star.fill"
+        case NotificationTarget.wishlistAdded:
+            return "checklist"
         case "system":
             return "gearshape.fill"
         default:
@@ -155,14 +157,16 @@ struct NotificationPanel: View {
         }
     }
 
-    private func colorForType(_ type: String) -> Color {
+    static func color(for type: String) -> Color {
         switch type {
         case "new_audiobook":
             return .sapphoPrimary
-        case "collection_shared":
+        case "new_public_collection", "collection_item_added":
             return .orange
         case "new_review":
             return .yellow
+        case NotificationTarget.wishlistAdded:
+            return .sapphoPrimary
         case "system":
             return .sapphoTextMuted
         default:
@@ -171,17 +175,7 @@ struct NotificationPanel: View {
     }
 
     private func relativeDate(from dateString: String) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-
-        // Try with fractional seconds first, then without
-        var date = formatter.date(from: dateString)
-        if date == nil {
-            formatter.formatOptions = [.withInternetDateTime]
-            date = formatter.date(from: dateString)
-        }
-
-        guard let parsed = date else { return dateString }
+        guard let parsed = ProgressReconciler.parseServerTimestamp(dateString) else { return dateString }
 
         let now = Date()
         let interval = now.timeIntervalSince(parsed)
@@ -206,6 +200,13 @@ struct NotificationPanel: View {
     }
 
     // MARK: - Actions
+
+    private func tap(_ notification: NotificationItem) {
+        Task { await markRead(notification) }
+        guard let target = notification.target else { return }
+        dismiss()
+        onOpen(target)
+    }
 
     private func loadNotifications() async {
         isLoading = true
