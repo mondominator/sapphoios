@@ -109,7 +109,10 @@ class AudioPlayerService: NSObject {
 
     // MARK: - Initialization
 
-    override init() {
+    private let activateSession: () throws -> Void
+
+    init(activateSession: @escaping () throws -> Void = { try AVAudioSession.sharedInstance().setActive(true) }) {
+        self.activateSession = activateSession
         super.init()
         let savedSpeed = UserDefaults.standard.float(forKey: Self.playbackSpeedKey)
         if savedSpeed > 0 {
@@ -128,9 +131,19 @@ class AudioPlayerService: NSObject {
                 policy: .longFormAudio,
                 options: []
             )
-            try AVAudioSession.sharedInstance().setActive(true)
         } catch {
             print("Failed to configure audio session: \(error)")
+        }
+    }
+
+    /// Takes the audio from other apps, so only when a book is about to be
+    /// heard: iOS also starts the app in the background, to look for
+    /// notifications.
+    private func takeAudio() {
+        do {
+            try activateSession()
+        } catch {
+            print("Failed to activate audio session: \(error)")
         }
     }
 
@@ -376,6 +389,7 @@ class AudioPlayerService: NSObject {
     /// Retry after a playback error (the Retry button).
     func retryPlayback() {
         playbackError = nil
+        takeAudio()
         hasRetriedCurrentItem = false
         Task {
             await rebuildCurrentItem(andPlay: true)
@@ -421,6 +435,7 @@ class AudioPlayerService: NSObject {
         // while a fresh copy downloads.
         DownloadManager.shared.discardIfStale(for: audiobook)
 
+        takeAudio()
         currentAudiobook = audiobook
         playbackError = nil
         hasRetriedCurrentItem = false
@@ -530,6 +545,7 @@ class AudioPlayerService: NSObject {
     func resume() {
         guard currentAudiobook != nil else { return }
         playbackError = nil
+        takeAudio()
 
         // A stream paused long enough may carry an expired token in its
         // request headers; rebuild it with a fresh one before playing.
@@ -543,13 +559,6 @@ class AudioPlayerService: NSObject {
             return
         }
         pausedAt = nil
-
-        // Re-activate audio session in case it was deactivated
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("Failed to reactivate audio session: \(error)")
-        }
 
         // If player was destroyed (e.g. app was killed and restored), recreate it
         if player == nil, let audiobook = currentAudiobook {
@@ -1192,11 +1201,7 @@ class AudioPlayerService: NSObject {
                 systemSaysShouldResume: options.contains(.shouldResume),
                 wasPlaying: wasPlaying
             ) {
-                do {
-                    try AVAudioSession.sharedInstance().setActive(true)
-                } catch {
-                    print("Failed to reactivate audio session after interruption: \(error)")
-                }
+                takeAudio()
                 player?.play()
                 player?.rate = playbackSpeed
                 isPlaying = true
@@ -1225,12 +1230,8 @@ class AudioPlayerService: NSObject {
             updateNowPlayingInfo()
         case .newDeviceAvailable:
             // New device connected (CarPlay, Bluetooth, etc.)
-            // Re-activate session but don't auto-resume — let user press play
-            do {
-                try AVAudioSession.sharedInstance().setActive(true)
-            } catch {
-                print("Failed to reactivate audio session on route change: \(error)")
-            }
+            // Don't auto-resume, let the user press play
+            if isPlaying { takeAudio() }
             updateNowPlayingInfo()
         case .override, .routeConfigurationChange:
             // Never resume here. This used to restart playback when headphones
@@ -1287,12 +1288,7 @@ class AudioPlayerService: NSObject {
         // Flush any progress that failed to sync while offline
         syncPendingProgress()
 
-        guard currentAudiobook != nil else { return }
-        do {
-            try AVAudioSession.sharedInstance().setActive(true)
-        } catch {
-            print("Failed to reactivate audio session on foreground: \(error)")
-        }
+        if isPlaying { takeAudio() }
     }
 
     // No deinit: notification observers are removed by NotificationTokenBag's own
