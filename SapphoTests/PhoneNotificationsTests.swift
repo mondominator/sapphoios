@@ -58,7 +58,12 @@ private final class FakePhone: PhoneNotificationSystem {
         whenAskedIfAllowed?()
         return allowed
     }
-    func requestPermission() async -> Bool { allowed }
+    var asked: Int?
+    func isUndecided() async -> Bool { asked == 0 }
+    func requestPermission() async -> Bool {
+        if let asked { self.asked = asked + 1 }
+        return allowed
+    }
     func show(id: String, title: String, body: String, userInfo: [String: Any]) async {
         onScreen.append((id, body, userInfo))
     }
@@ -129,6 +134,42 @@ final class PhoneNotificationsTests: XCTestCase {
         let allowed = await phone.turnOn()
         XCTAssertTrue(allowed)
         phone.scheduleNextCheck()
+    }
+
+    func testAServerRestoredFromABackupCountsFromWhereItIs() async {
+        await turnOn([bell(90), bell(89)])
+        serverHas([bell(40), bell(39)])
+        await phone.check()
+        XCTAssertEqual(system.texts, [])
+
+        serverHas([bell(41), bell(40), bell(39)])
+        await phone.check()
+        XCTAssertEqual(system.texts, ["Message 41"])
+    }
+
+    /// The bell was opened while the check was waiting for its answer.
+    func testAnOldAnswerBringsNothingBack() async {
+        await turnOn([bell(1)])
+        let phone = phone!
+        serverHas([bell(1)], meanwhile: { Task { await phone.bellSeen([bell(2), bell(1)], limit: 50) } })
+        await phone.check()
+        serverHas([bell(2), bell(1)])
+        await phone.check()
+        XCTAssertEqual(system.texts, [])
+    }
+
+    /// A new phone got the switch from a backup, but not the permission.
+    func testANewPhoneAsksForThePermission() async {
+        system.asked = 0
+        await phone.appOpened()
+        XCTAssertEqual(system.asked, 0, "it is off")
+
+        await turnOn()
+        system.asked = 0
+        await phone.appOpened()
+        XCTAssertEqual(system.asked, 1)
+        await phone.appOpened()
+        XCTAssertEqual(system.asked, 1, "once")
     }
 
     func testOffUntilTurnedOnAndThenNothingIsAsked() async {

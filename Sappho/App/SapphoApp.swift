@@ -79,6 +79,7 @@ struct SapphoApp: App {
         .onChange(of: scenePhase) { _, newPhase in
             if newPhase == .active {
                 audioPlayer.handleAppDidBecomeActive()
+                Task { await phoneNotifications.appOpened() }
             } else if newPhase == .background {
                 phoneNotifications.scheduleNextCheck()
             }

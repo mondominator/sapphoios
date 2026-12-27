@@ -13,6 +13,8 @@ struct NotificationTap: Equatable {
 @MainActor
 protocol PhoneNotificationSystem {
     func isAllowed() async -> Bool
+    /// The person was never asked on this phone.
+    func isUndecided() async -> Bool
     /// Asks the person the first time; afterwards iOS answers by itself.
     func requestPermission() async -> Bool
     func show(id: String, title: String, body: String, userInfo: [String: Any]) async
@@ -112,6 +114,12 @@ final class PhoneNotifications {
         tap = nil
     }
 
+    /// A new phone restored from a backup has the switch on, but was never
+    /// asked for the permission.
+    func appOpened() async {
+        if isOn, await system.isUndecided() { _ = await system.requestPermission() }
+    }
+
     // MARK: - Checking
 
     /// The app went to the background, or a check begins.
@@ -123,6 +131,7 @@ final class PhoneNotifications {
     func check() async {
         // The whole check stays with the account it started with.
         guard isOn, let current = account, authRepository.isAuthenticated, await system.isAllowed() else { return }
+        let seenBefore = lastId
         let items: [NotificationItem]
         do {
             items = try await api.checkNotifications(limit: NotificationDigest.limit, account: current)
@@ -138,6 +147,10 @@ final class PhoneNotifications {
         guard isOn, account == current, authRepository.isAuthenticated else { return }
 
         let digest = lastId.flatMap { NotificationDigest(items, since: $0) }
+        // All of them older than what was known before asking: the server was
+        // restored from a backup, and counts on from there.
+        let newest = items.map(\.id).max() ?? 0
+        if let seenBefore, newest < seenBefore, lastId == seenBefore { lastId = newest }
         await bellSeen(items, limit: NotificationDigest.limit)
         guard let digest, isOn, account == current else { return }
 
@@ -199,6 +212,10 @@ final class DevicePhoneNotificationSystem: PhoneNotificationSystem {
     func isAllowed() async -> Bool {
         let status = await center.notificationSettings().authorizationStatus
         return status == .authorized || status == .provisional || status == .ephemeral
+    }
+
+    func isUndecided() async -> Bool {
+        await center.notificationSettings().authorizationStatus == .notDetermined
     }
 
     func requestPermission() async -> Bool {

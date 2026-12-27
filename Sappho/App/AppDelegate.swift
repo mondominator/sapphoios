@@ -35,10 +35,14 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         phoneNotifications.scheduleNextCheck()
         let work = Task {
             await phoneNotifications.check()
-            task.setTaskCompleted(success: !Task.isCancelled)
+            if !Task.isCancelled { task.setTaskCompleted(success: true) }
         }
-        // Out of time: the request is dropped and the check ends.
-        task.expirationHandler = { work.cancel() }
+        // Out of time: the request is dropped and the check ends. A token that
+        // is being renewed gets there on its own, see SapphoAPI.
+        task.expirationHandler = {
+            work.cancel()
+            task.setTaskCompleted(success: false)
+        }
     }
 
     // MARK: - Siri
