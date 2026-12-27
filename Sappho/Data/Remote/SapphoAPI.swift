@@ -63,6 +63,41 @@ class SapphoAPI {
         self.decoder = JSONDecoder()
     }
 
+    // MARK: - Work of several requests
+
+    /// The sign-in that the requests of the current task belong to.
+    @TaskLocal private static var job: AuthRepository.Session?
+
+    /// Runs work that takes several requests for the person signed in now. Its
+    /// requests are sent as that person or not at all (`notAuthenticated`), and
+    /// it is cancelled as soon as somebody else signs in, or nobody is signed in
+    /// any more. `account` is given where the work was asked for a moment ago.
+    @MainActor
+    func asOneJob<T>(account: String? = nil, _ work: @escaping @MainActor () async throws -> T) async throws -> T {
+        guard let started = Self.job ?? authRepository.session, isCurrent(started),
+              account == nil || account == started.accountKey else { throw APIError.notAuthenticated }
+        let task = Self.$job.withValue(started) { Task { try await work() } }
+        let listener = authRepository.addSignInListener { [weak self] in
+            MainActor.assumeIsolated {
+                if self?.isCurrent(started) != true { task.cancel() }
+            }
+        }
+        defer { authRepository.removeSignInListener(listener) }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+    }
+
+    @MainActor
+    private func isCurrent(_ signIn: AuthRepository.Session) -> Bool {
+        authRepository.session?.isSameSignIn(as: signIn) == true
+    }
+
+    /// Called on the main thread when somebody signed in or out.
+    func onSignInChange(_ action: @escaping () -> Void) {
+        _ = authRepository.addSignInListener(action)
+    }
+
+    var isSignedIn: Bool { authRepository.isAuthenticated }
+
     // MARK: - Token Refresh
 
     private func refresh(_ signIn: AuthRepository.Session) async throws {
@@ -163,6 +198,7 @@ class SapphoAPI {
         send: ((URLRequest) async throws -> (Data, URLResponse))? = nil
     ) async throws -> Data {
         guard let started = await authRepository.session else { throw APIError.notAuthenticated }
+        if let job = Self.job, !started.isSameSignIn(as: job) { throw APIError.notAuthenticated }
 
         // appendingPathComponent preserves any subpath in the server URL (e.g.
         // https://host/sappho), whereas URL(string:relativeTo:) resolves
@@ -372,6 +408,10 @@ class SapphoAPI {
     /// page that adds nothing new ends the loop, so a server that ignores
     /// `offset` cannot spin it forever.
     private func getAllAudiobookPages(filter: [URLQueryItem]) async throws -> [Audiobook] {
+        try await asOneJob { try await self.loadAllAudiobookPages(filter: filter) }
+    }
+
+    private func loadAllAudiobookPages(filter: [URLQueryItem]) async throws -> [Audiobook] {
         let pageSize = Self.audiobookPageSize
         var books: [Audiobook] = []
         var seen = Set<Int>()
@@ -782,6 +822,20 @@ class SapphoAPI {
         }
     }
 
+    /// The request for a download, with a token that is good for a while: the
+    /// system sends it, and cannot renew it.
+    func downloadRequest(for audiobookId: Int) async throws -> URLRequest {
+        guard let started = await authRepository.session else { throw APIError.notAuthenticated }
+        await ensureFreshToken()
+        guard let now = await authRepository.session, now.isSameSignIn(as: started) else {
+            throw APIError.notAuthenticated
+        }
+        var request = URLRequest(url: now.serverURL.appendingPathComponent("api/audiobooks/\(audiobookId)/stream"))
+        ClientInfo.apply(to: &request)
+        request.setValue("Bearer \(now.token)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     /// What the server would send for a stream right now, without the body:
     /// status, length and ETag. Used to tell whether a downloaded file still
     /// matches the server's file.
@@ -840,14 +894,16 @@ class SapphoAPI {
         // Server returns { message, audiobook, fileReorganized } — extract the audiobook
         // Use a wrapper since the response shape differs from a plain Audiobook
         struct UpdateResponse: Codable { let audiobook: Audiobook? }
-        // Try decoding as wrapper first, fall back to direct Audiobook
-        do {
-            let response: UpdateResponse = try await request("api/audiobooks/\(id)", method: "PUT", body: update)
-            if let book = response.audiobook { return book }
-        } catch {}
-        // PUT might also return just { message, fileReorganized } — re-fetch
-        try await requestVoid("api/audiobooks/\(id)", method: "PUT", body: update)
-        return try await getAudiobook(id: id)
+        return try await asOneJob {
+            // Try decoding as wrapper first, fall back to direct Audiobook
+            do {
+                let response: UpdateResponse = try await self.request("api/audiobooks/\(id)", method: "PUT", body: update)
+                if let book = response.audiobook { return book }
+            } catch {}
+            // PUT might also return just { message, fileReorganized } — re-fetch
+            try await self.requestVoid("api/audiobooks/\(id)", method: "PUT", body: update)
+            return try await self.getAudiobook(id: id)
+        }
     }
 
     func refreshMetadata(audiobookId: Int) async throws -> Audiobook {
