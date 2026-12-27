@@ -44,6 +44,11 @@ class AuthRepository {
         let token: String
         let refreshToken: String?
         let accountKey: String?
+
+        /// The same person on the same server; the tokens may have been renewed.
+        func isSameSignIn(as other: Session) -> Bool {
+            serverURL == other.serverURL && accountKey == other.accountKey
+        }
     }
 
     /// Read on the main thread, where sign-in and sign-out write.
@@ -51,6 +56,24 @@ class AuthRepository {
     var session: Session? {
         guard let serverURL, let token else { return nil }
         return Session(serverURL: serverURL, token: token, refreshToken: refreshToken, accountKey: accountKey)
+    }
+
+    /// Called on the main thread right after somebody signed in or out, or the
+    /// sign-in expired. Not for renewed tokens.
+    @ObservationIgnored private var signInListeners: [UUID: () -> Void] = [:]
+
+    func addSignInListener(_ listener: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        signInListeners[id] = listener
+        return id
+    }
+
+    func removeSignInListener(_ id: UUID) {
+        signInListeners[id] = nil
+    }
+
+    private func signInChanged() {
+        for listener in signInListeners.values { listener() }
     }
 
     var isAdmin: Bool {
@@ -128,6 +151,7 @@ class AuthRepository {
         if let userData = try? JSONEncoder().encode(user) {
             defaults.set(userData, forKey: kCurrentLoginUser)
         }
+        signInChanged()
     }
 
     /// Replace just the access + refresh tokens after a successful refresh.
@@ -178,6 +202,7 @@ class AuthRepository {
         refreshToken = nil
         keychain.delete("authToken")
         keychain.delete("refreshToken")
+        signInChanged()
     }
 
     /// Full logout — wipes everything. Called when the user explicitly
@@ -196,6 +221,7 @@ class AuthRepository {
         defaults.removeObject(forKey: kCurrentUser)
         defaults.removeObject(forKey: kCurrentLoginUser)
         defaults.removeObject(forKey: kMustChangePassword)
+        signInChanged()
     }
 }
 

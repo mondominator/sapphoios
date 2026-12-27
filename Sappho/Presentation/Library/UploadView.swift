@@ -163,65 +163,24 @@ struct UploadView: View {
     }
 
     private func uploadFiles() async {
+        guard let api else { return }
         isUploading = true
         uploadError = nil
         uploadResult = nil
 
-        let totalFiles = selectedFiles.count
-        var successCount = 0
-
-        for (index, fileURL) in selectedFiles.enumerated() {
-            guard fileURL.startAccessingSecurityScopedResource() else {
-                uploadError = "Cannot access file: \(fileURL.lastPathComponent)"
-                continue
-            }
-            defer { fileURL.stopAccessingSecurityScopedResource() }
-
-            do {
-                // Read off the main actor — M4B files can be hundreds of MB and
-                // a synchronous read here would freeze the UI. The security-scoped
-                // access above stays open until the loop iteration's defer runs,
-                // which is after this await completes.
-                let fileData = try await Task.detached(priority: .userInitiated) {
-                    try Data(contentsOf: fileURL)
-                }.value
-                let mimeType = mimeTypeForPath(fileURL.pathExtension)
-
-                _ = try await api?.uploadAudiobook(
-                    fileData: fileData,
-                    fileName: fileURL.lastPathComponent,
-                    mimeType: mimeType,
-                    title: title.isEmpty ? nil : title,
-                    author: author.isEmpty ? nil : author,
-                    narrator: narrator.isEmpty ? nil : narrator,
-                    onProgress: { progress in
-                        // Real byte-level progress for the current file, scaled
-                        // across the batch. Already delivered on the main actor.
-                        uploadProgress = (Double(index) + progress) / Double(totalFiles)
-                    }
-                )
-                successCount += 1
-            } catch {
-                uploadError = "Failed to upload \(fileURL.lastPathComponent): \(error.localizedDescription)"
-            }
-        }
+        let batch = UploadBatch(
+            files: selectedFiles,
+            title: title.isEmpty ? nil : title,
+            author: author.isEmpty ? nil : author,
+            narrator: narrator.isEmpty ? nil : narrator
+        )
+        let result = await batch.upload(to: api) { uploadProgress = $0 }
 
         uploadProgress = 1.0
         isUploading = false
-
-        if successCount > 0 {
-            uploadResult = "Successfully uploaded \(successCount) file(s)"
-        }
-    }
-
-    private func mimeTypeForPath(_ ext: String) -> String {
-        switch ext.lowercased() {
-        case "mp3": return "audio/mpeg"
-        case "m4a", "m4b": return "audio/mp4"
-        case "flac": return "audio/flac"
-        case "ogg": return "audio/ogg"
-        case "wav": return "audio/wav"
-        default: return "audio/mpeg"
+        uploadError = result.error
+        if result.uploaded > 0 {
+            uploadResult = "Successfully uploaded \(result.uploaded) file(s)"
         }
     }
 }

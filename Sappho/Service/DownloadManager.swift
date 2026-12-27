@@ -195,6 +195,13 @@ class DownloadManager: NSObject {
 
     func configure(api: SapphoAPI) {
         self.api = api
+        // A request with the token of whoever cancelled it is not for the next person.
+        var account = api.accountKey
+        api.onSignInChange { [weak self, weak api] in
+            guard api?.accountKey != account else { return }
+            account = api?.accountKey
+            self?.resumeDataByBook.removeAll()
+        }
         reattachSession()
     }
 
@@ -224,7 +231,7 @@ class DownloadManager: NSObject {
     // MARK: - Public Methods
 
     func download(audiobook: Audiobook) {
-        guard let url = api?.streamURL(for: audiobook.id) else {
+        guard let api, api.streamURL(for: audiobook.id) != nil else {
             downloads[audiobook.id] = .failed(message: "Could not create download URL")
             return
         }
@@ -235,17 +242,16 @@ class DownloadManager: NSObject {
         downloads[audiobook.id] = .downloading(progress: 0)
 
         Task { @MainActor in
-            // The token baked into the request is used by nsurlsessiond, which
-            // cannot refresh it. Make sure it is fresh before handing it over,
-            // or an expired token downloads a 401 body.
-            if let api = self.api {
-                await api.ensureFreshToken()
+            do {
+                self.startTask(for: audiobook.id, request: try await api.downloadRequest(for: audiobook.id))
+            } catch {
+                self.removePendingMeta(audiobook.id)
+                self.downloads[audiobook.id] = .notDownloaded
             }
-            self.startTask(for: audiobook.id, url: url)
         }
     }
 
-    private func startTask(for audiobookId: Int, url: URL) {
+    private func startTask(for audiobookId: Int, request: URLRequest) {
         // A cancel during the token check wins.
         guard case .downloading = downloads[audiobookId] else { return }
 
@@ -256,10 +262,6 @@ class DownloadManager: NSObject {
             // fails and a subsequent retry falls back to a fresh download.
             task = session.downloadTask(withResumeData: resumeData)
         } else {
-            var request = URLRequest(url: url)
-            for (field, value) in (api?.authHeaders ?? [:]) {
-                request.setValue(value, forHTTPHeaderField: field)
-            }
             task = session.downloadTask(with: request)
         }
         task.taskDescription = String(audiobookId)
@@ -381,6 +383,7 @@ class DownloadManager: NSObject {
     ///    (replaced, or a multi-file book merged into one m4b).
     @MainActor
     func auditDownloads(online: Bool) async {
+        let account = api?.accountKey
         for (id, state) in downloads {
             guard case .downloaded(let fileURL) = state else { continue }
             let size = Self.fileSize(at: fileURL)
@@ -402,7 +405,8 @@ class DownloadManager: NSObject {
                 }
             }
 
-            guard online, let api else { continue }
+            // Compared with the server that was signed in to at the start.
+            guard online, let api, api.isSignedIn, api.accountKey == account else { continue }
             await refreshIfStale(audiobookId: id, localSize: size, api: api)
         }
     }

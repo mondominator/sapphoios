@@ -69,15 +69,18 @@ final class WishlistStore {
         let line = Self.oneSpaced(text)
         error = nil
         do {
-            if unconfirmed[line] != nil {
-                try await reload()
-                if try await isSavedAfterAll(line) { return true }
+            // Looks for the line and adds it as the same person.
+            return try await api.asOneJob {
+                if self.unconfirmed[line] != nil {
+                    try await self.reload()
+                    if try await self.isSavedAfterAll(line) { return true }
+                }
+                self.unconfirmed[line] = self.unconfirmed[line] ?? Set(self.list?.items.map(\.id) ?? [])
+                self.put(try await api.addWishlistItem(text: Self.trim(text)))
+                self.unconfirmed[line] = nil
+                self.changesSaved += 1
+                return true
             }
-            unconfirmed[line] = unconfirmed[line] ?? Set(list?.items.map(\.id) ?? [])
-            put(try await api.addWishlistItem(text: Self.trim(text)))
-            unconfirmed[line] = nil
-            changesSaved += 1
-            return true
         } catch {
             await load(from: api)
             if (try? await isSavedAfterAll(line)) == true { return true }

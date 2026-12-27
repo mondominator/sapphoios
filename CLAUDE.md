@@ -282,6 +282,10 @@ in the app switcher. It keeps the account it was turned on for and the newest id
 seen; sign-out forgets both. A check stays with the account it started with, and
 an expired sign-in never signs anybody out (`SapphoAPI.checkNotifications`).
 
+Work of several requests (uploads, positions that wait for the server, the paged library)
+runs in `SapphoAPI.asOneJob`: its requests go out for the person it was started for, or not
+at all, and it is cancelled when they are not signed in any more. Playback ends then too.
+
 ### Regenerating Project
 
 If you modify project.yml:

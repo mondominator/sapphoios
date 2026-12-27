@@ -136,6 +136,26 @@ class AudioPlayerService: NSObject {
 
     func configure(api: SapphoAPI) {
         self.api = api
+        account = api.accountKey
+        api.onSignInChange { [weak self] in
+            MainActor.assumeIsolated { self?.signInChanged() }
+        }
+    }
+
+    /// Who is listening.
+    @ObservationIgnored private var account: String?
+
+    /// The sign-in expired, or somebody else signed in: the book does not play
+    /// on, and its position waits for the person who listened to it. Logging
+    /// out has stopped it before, see `prepareForLogout`.
+    private func signInChanged() {
+        let listener = account
+        account = api?.accountKey
+        guard let audiobook = currentAudiobook, api?.isSignedIn != true || account != listener else { return }
+        if let listener, position > 0 {
+            progressStore.savePending(account: listener, audiobookId: audiobook.id, position: Int(position))
+        }
+        stop(syncProgress: false)
     }
 
     // MARK: - Playback Controls
@@ -858,7 +878,9 @@ class AudioPlayerService: NSObject {
 
         Task {
             do {
-                try await api.updateProgress(audiobookId: audiobook.id, position: pos, state: state)
+                try await api.asOneJob(account: account) {
+                    try await api.updateProgress(audiobookId: audiobook.id, position: pos, state: state)
+                }
                 // Clear any pending sync for this book on success
                 store.removePending(account: account, audiobookId: audiobook.id)
             } catch {
@@ -906,9 +928,11 @@ class AudioPlayerService: NSObject {
         Task {
             for (audiobookId, position) in pending {
                 // Logged out (or switched account) mid-flush: stop.
-                guard api.accountKey == account else { return }
+                guard api.isSignedIn, api.accountKey == account else { return }
                 do {
-                    try await api.updateProgress(audiobookId: audiobookId, position: position, state: "paused", isReplay: true)
+                    try await api.asOneJob(account: account) {
+                        try await api.updateProgress(audiobookId: audiobookId, position: position, state: "paused", isReplay: true)
+                    }
                     store.removePending(account: account, audiobookId: audiobookId)
                     print("Synced pending progress for audiobook \(audiobookId) at \(position)s")
                 } catch let error as APIError {
