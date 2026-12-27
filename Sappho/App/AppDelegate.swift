@@ -1,5 +1,7 @@
+import BackgroundTasks
 import Intents
 import UIKit
+import UserNotifications
 
 class AppDelegate: NSObject, UIApplicationDelegate {
     func application(
@@ -14,7 +16,33 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         if INPreferences.siriAuthorizationStatus() == .notDetermined {
             INPreferences.requestSiriAuthorization { _ in }
         }
+
+        // Both must be in place before the app has finished launching: iOS may
+        // have started it for a check, or for a tap on a notification.
+        UNUserNotificationCenter.current().delegate = self
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: PhoneNotifications.taskIdentifier, using: .main) { task in
+            MainActor.assumeIsolated { Self.runNotificationCheck(task) }
+        }
         return true
+    }
+
+    @MainActor
+    private static func runNotificationCheck(_ task: BGTask) {
+        guard let phoneNotifications = ServiceLocator.shared.phoneNotifications else {
+            task.setTaskCompleted(success: false)
+            return
+        }
+        phoneNotifications.scheduleNextCheck()
+        let work = Task {
+            await phoneNotifications.check()
+            if !Task.isCancelled { task.setTaskCompleted(success: true) }
+        }
+        // Out of time: the request is dropped and the check ends. A token that
+        // is being renewed gets there on its own, see SapphoAPI.
+        task.expirationHandler = {
+            work.cancel()
+            task.setTaskCompleted(success: false)
+        }
     }
 
     // MARK: - Siri
@@ -66,5 +94,26 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // the events are never delivered and the handler never called.
         DownloadManager.shared.backgroundCompletionHandler = completionHandler
         DownloadManager.shared.reattachSession()
+    }
+}
+
+// MARK: - Notifications
+
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse
+    ) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let userInfo = response.notification.request.content.userInfo
+        await MainActor.run { ServiceLocator.shared.phoneNotifications?.tapped(userInfo) }
+    }
+
+    /// The app was opened just as one arrived.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification
+    ) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
     }
 }

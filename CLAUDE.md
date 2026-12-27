@@ -271,6 +271,17 @@ Configured in AppDelegate and Info.plist:
 - `AVAudioSession.Category.playback`
 - `UIBackgroundModes: audio`
 
+### Notifications on This Phone
+
+A switch in Settings, off at first (`PhoneNotifications`). There is no push
+service: a `BGAppRefreshTask` (`com.sappho.audiobook.notifications`) asks the
+server for the newest 20 notifications of the bell and shows at most one for
+what is new (`NotificationDigest`), so it works with every server version. iOS
+decides when it runs, sometimes hours later, and never after the app was closed
+in the app switcher. It keeps the account it was turned on for and the newest id
+seen; sign-out forgets both. A check stays with the account it started with, and
+an expired sign-in never signs anybody out (`SapphoAPI.checkNotifications`).
+
 ### Regenerating Project
 
 If you modify project.yml:

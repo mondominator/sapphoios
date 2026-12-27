@@ -10,6 +10,7 @@ enum Tab {
 struct MainView: View {
     @Environment(AudioPlayerService.self) private var audioPlayer
     @Environment(AuthRepository.self) private var authRepository
+    @Environment(PhoneNotifications.self) private var phoneNotifications
     @Environment(\.sapphoAPI) private var api
 
     @State private var selectedTab: Tab = .home
@@ -131,6 +132,9 @@ struct MainView: View {
                 onMarkedRead: { Task { await refreshUnreadCount() } },
                 onOpen: open
             )
+        }
+        .onChange(of: phoneNotifications.tap, initial: true) { _, tap in
+            if let tap { open(tap) }
         }
         .fullScreenCover(isPresented: $wrapModel.isStoryPresented) {
             if let wrap = wrapModel.wrap {
@@ -337,8 +341,23 @@ struct MainView: View {
     private func open(_ target: NotificationTarget) {
         showProfile = false
         selectedTab = .library
-        switch target {
-        case .wishlist: libraryNavigationPath = LibraryNavigationView.pathToWishlist()
+        libraryNavigationPath = LibraryNavigationView.path(to: target)
+    }
+
+    /// A tap on a notification of the phone, also when that started the app.
+    private func open(_ tap: NotificationTap) {
+        phoneNotifications.tapHandled()
+        audioPlayer.showFullPlayer = false
+        showDownloads = false
+        showAdmin = false
+        wrapModel.isStoryPresented = false
+        showNotificationPanel = tap.target == nil
+        if let target = tap.target { open(target) }
+        if let id = tap.itemId {
+            Task {
+                try? await api?.markNotificationRead(id: id)
+                await refreshUnreadCount()
+            }
         }
     }
 
@@ -346,6 +365,7 @@ struct MainView: View {
         if let count = try? await api?.getUnreadNotificationCount() {
             await MainActor.run {
                 unreadCount = count.count
+                if count.count == 0 { phoneNotifications.allRead() }
             }
         }
     }
