@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 enum APIError: Error, LocalizedError {
     case invalidURL
@@ -9,6 +10,11 @@ enum APIError: Error, LocalizedError {
     case httpError(statusCode: Int, message: String?, code: String? = nil)
     case decodingError(Error)
     case networkError(Error)
+
+    var isUnauthorized: Bool {
+        if case .httpError(statusCode: 401, _, _) = self { return true }
+        return false
+    }
 
     var errorDescription: String? {
         switch self {
@@ -50,6 +56,24 @@ private actor TokenRefreshCoordinator {
     }
 }
 
+/// Time from iOS to finish something small after the app left the screen.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    static func begin() -> @MainActor () -> Void {
+        let time = BackgroundTime()
+        time.id = UIApplication.shared.beginBackgroundTask(withName: "Renew the sign-in") { time.end() }
+        return { time.end() }
+    }
+
+    private func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 @Observable
 class SapphoAPI {
     private let authRepository: AuthRepository
@@ -57,7 +81,12 @@ class SapphoAPI {
     private let decoder: JSONDecoder
     private let refreshCoordinator = TokenRefreshCoordinator()
 
-    init(authRepository: AuthRepository, session: URLSession = .shared) {
+    /// Asks iOS not to suspend the app until the returned closure is called.
+    typealias KeepAwake = @MainActor () -> (@MainActor () -> Void)
+    private let keepAwake: KeepAwake
+
+    init(authRepository: AuthRepository, session: URLSession = .shared, keepAwake: @escaping KeepAwake = BackgroundTime.begin) {
+        self.keepAwake = keepAwake
         self.authRepository = authRepository
         self.session = session
         self.decoder = JSONDecoder()
@@ -104,19 +133,34 @@ class SapphoAPI {
         guard let refreshToken = signIn.refreshToken else { throw APIError.notAuthenticated }
         try await refreshCoordinator.refresh(refreshToken) { [weak self] in
             guard let self else { throw APIError.notAuthenticated }
-            try await self.performRefresh(at: signIn.serverURL, refreshToken: refreshToken)
+            // The server takes a refresh token once. In the background iOS could
+            // suspend the app between its answer and saving the new one.
+            let done = await self.keepAwake()
+            do {
+                try await self.performRefresh(at: signIn.serverURL, refreshToken: refreshToken)
+            } catch {
+                await done()
+                throw error
+            }
+            await done()
         }
     }
 
     /// POST /api/auth/refresh. Rotates both tokens on success, for the sign-in
-    /// it was made for only. Deliberately does NOT go through `request()`, so a
+    /// it was made for only. Throws a 401 only when the server itself refused
+    /// the refresh token (see AuthFailurePolicy); without a connection, or with
+    /// any other answer, the sign-in may still be good. Deliberately does NOT go through `request()`, so a
     /// 401 here can never recurse back into the refresh path.
     private func performRefresh(at baseURL: URL, refreshToken: String) async throws {
+        // Renewed by another request in the meantime: a used refresh token must
+        // not be sent again. Or signed out: the callers look at the session.
+        guard await MainActor.run(body: { authRepository.refreshToken == refreshToken }) else { return }
+
         guard let url = URLComponents(url: baseURL.appendingPathComponent("api/auth/refresh"), resolvingAgainstBaseURL: true)?.url else {
             throw APIError.invalidURL
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         ClientInfo.apply(to: &request)
@@ -134,11 +178,17 @@ class SapphoAPI {
             throw APIError.invalidResponse
         }
 
-        guard 200..<300 ~= httpResponse.statusCode else {
-            throw APIError.httpError(statusCode: httpResponse.statusCode, message: "Refresh failed")
+        // Sent on to another address, the answer is somebody else's.
+        if httpResponse.url?.host() == url.host(), httpResponse.url?.path() == url.path(),
+           AuthFailurePolicy.isRefreshRefused(statusCode: httpResponse.statusCode, body: data) {
+            throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
         }
 
-        let refreshed = try decoder.decode(RefreshResponse.self, from: data)
+        guard 200..<300 ~= httpResponse.statusCode,
+              let refreshed = try? decoder.decode(RefreshResponse.self, from: data),
+              !refreshed.token.isEmpty, !refreshed.refreshToken.isEmpty else {
+            throw APIError.invalidResponse
+        }
         try await MainActor.run {
             // Signed out while the server was answering: the new tokens are
             // for a session that is over, or for somebody else's.
@@ -245,12 +295,14 @@ class SapphoAPI {
         var retried = false
         if response.statusCode == 401 {
             let expired = try await current()
-            if expired.refreshToken != nil {
+            // Another request may have renewed the token in the meantime.
+            let isRenewed = expired.token != used.token
+            if isRenewed || expired.refreshToken != nil {
                 do {
-                    try await refresh(expired)
-                } catch {
+                    if !isRenewed { try await refresh(expired) }
+                } catch let refusal as APIError where refusal.isUnauthorized {
                     try await endSession(expired)
-                    throw APIError.httpError(statusCode: 401, message: "Session expired. Please log in again.")
+                    throw refusal
                 }
                 used = try await current()
                 (response, data) = try await attempt(used)
@@ -273,7 +325,9 @@ class SapphoAPI {
 
     /// Non-2xx handling shared by every authenticated request.
     ///
-    /// Only a 401 that a fresh token could not have caused ends the session.
+    /// Only a 401 that a fresh token could not have caused ends the session,
+    /// and only when it is the server's: a proxy or a network's sign-in page
+    /// can answer in its place.
     /// A 403 never does: the server sends it for a VALID token that a policy
     /// forbids (admin-only routes, SSO password changes, must_change_password),
     /// and clearing the token on it trapped must-change-password users in a
@@ -283,7 +337,8 @@ class SapphoAPI {
         let status = httpResponse.statusCode
         guard !(200..<300 ~= status) else { return }
 
-        if AuthFailurePolicy.shouldClearSession(statusCode: status, retriedWithFreshToken: retriedWithFreshToken) {
+        if AuthFailurePolicy.shouldClearSession(statusCode: status, retriedWithFreshToken: retriedWithFreshToken),
+           AuthFailurePolicy.isFromServer(data) {
             try await endSession(signIn)
             throw APIError.httpError(statusCode: status, message: "Session expired. Please log in again.")
         }
@@ -757,11 +812,13 @@ class SapphoAPI {
             return (response.statusCode, data)
         }
 
-        var (status, data) = try await attempt(try await signIn())
+        let used = try await signIn()
+        var (status, data) = try await attempt(used)
         let expired = try await signIn()
-        if status == 401, expired.refreshToken != nil {
+        let isRenewed = expired.token != used.token
+        if status == 401, isRenewed || expired.refreshToken != nil {
             // Throws the server's refusal, or that it could not be reached.
-            try await refresh(expired)
+            if !isRenewed { try await refresh(expired) }
             (status, data) = try await attempt(try await signIn())
         }
         guard status == 200 else { throw APIError.httpError(statusCode: status, message: nil) }

@@ -124,7 +124,7 @@ final class PhoneNotificationsTests: XCTestCase {
 
     private func serverAnswers(_ status: @escaping (URLRequest) throws -> Int) {
         MockURLProtocol.requestHandler = { request in
-            (HTTPURLResponse(url: request.url!, statusCode: try status(request), httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+            (HTTPURLResponse(url: request.url!, statusCode: try status(request), httpVersion: nil, headerFields: nil)!, Data(#"{"error":"No"}"#.utf8))
         }
     }
 

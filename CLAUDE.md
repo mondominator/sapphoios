@@ -158,8 +158,11 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 - CarPlay taps start playback immediately (`CarPlayPlaybackStarter`); the
   server copy of the book is fetched afterwards (`refreshAfterImmediateStart`)
 
-**Auth semantics:** 401 clears the session (unless it came back on a just-refreshed
-token); 403 never does. A 403 with `must_change_password` (or the login response
+**Auth semantics:** a 401 is answered with one token refresh, shared by all requests.
+Only the server's own refusal of that refresh (401/403 with a JSON `error`,
+`AuthFailurePolicy.isRefreshRefused`) clears the session; without a connection, or
+with any other answer, the request fails and the session stays. Without a refresh
+token the server's 401 clears it. A 403 on a request never does. A 403 with `must_change_password` (or the login response
 flag) shows `ChangePasswordRequiredView`. Every request carries `X-Device-Name`
 (percent-encoded) and `X-App-Version`.
 

@@ -32,6 +32,7 @@
 		33C9DC0C89A901A691FAF574 /* VoiceSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D46C068AC6A4FF3E25B7CEC /* VoiceSearch.swift */; };
 		392C7BF45F4C76796DCA1322 /* FilteredBooksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2CCFA0969C567CC9934DE850 /* FilteredBooksView.swift */; };
 		405309BF0F87ED4C51B7E875 /* PhoneNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = 850E66CA96FC00270C50DEFA /* PhoneNotifications.swift */; };
+		4157320D40FA96E076EF7D18 /* KeepSignInTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB2932D61C6906BF4C2D20A9 /* KeepSignInTests.swift */; };
 		4500C25B887780C34BA1B021 /* ListLoadState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E9541D1D85692251EC1476F /* ListLoadState.swift */; };
 		4540C18F869506BE93E605E8 /* ListeningSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED50A6334AC38422742E7F59 /* ListeningSession.swift */; };
 		454A7248CE685E59031232F6 /* ReadingListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 28474CB2464BD5FF1D9330CC /* ReadingListView.swift */; };
@@ -201,6 +202,7 @@
 		A58D47931AB29759462C1E83 /* AuthRepositoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AuthRepositoryTests.swift; sourceTree = "<group>"; };
 		A7C81DC708F9B6160F6AACB7 /* APIErrorTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = APIErrorTests.swift; sourceTree = "<group>"; };
 		A88A7CEDEE928187D9AF41C9 /* CollectionsListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionsListView.swift; sourceTree = "<group>"; };
+		AB2932D61C6906BF4C2D20A9 /* KeepSignInTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeepSignInTests.swift; sourceTree = "<group>"; };
 		AD6EAA6A63000F69E89DA07C /* SapphoAPI.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SapphoAPI.swift; sourceTree = "<group>"; };
 		AD79599B020796E009EBF806 /* EditMetadataSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditMetadataSheet.swift; sourceTree = "<group>"; };
 		B1D9013FEE160E8839433089 /* PlaybackPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PlaybackPolicyTests.swift; sourceTree = "<group>"; };
@@ -261,6 +263,7 @@
 				A58D47931AB29759462C1E83 /* AuthRepositoryTests.swift */,
 				C94A814F560399B4CD884C9B /* CarPlaySlowNetworkTests.swift */,
 				B5220F67A856EFA43F73C00C /* DownloadManagerTests.swift */,
+				AB2932D61C6906BF4C2D20A9 /* KeepSignInTests.swift */,
 				D94A5D6804578037A310BBB8 /* LibraryPagingTests.swift */,
 				A2A87D57A4707E225ECD0EFE /* LinkedServersTests.swift */,
 				6B99C74A900A12FFE5D37FFA /* ListeningActivityTests.swift */,
@@ -689,6 +692,7 @@
 				58F08BF9AD2C325D10619FE1 /* AuthRepositoryTests.swift in Sources */,
 				2859B566C552A8D7E7ACE6E7 /* CarPlaySlowNetworkTests.swift in Sources */,
 				8138B55F348A0873181075CF /* DownloadManagerTests.swift in Sources */,
+				4157320D40FA96E076EF7D18 /* KeepSignInTests.swift in Sources */,
 				509FF7DE32688E0B558E4F67 /* LibraryPagingTests.swift in Sources */,
 				DCEC89852A031228F294A9C8 /* LinkedServersTests.swift in Sources */,
 				BDF1781CA540CB33C3822BFE /* ListLoadStateTests.swift in Sources */,

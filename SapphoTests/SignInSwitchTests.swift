@@ -50,7 +50,8 @@ final class SignInSwitchTests: XCTestCase {
             }
             let status = isRefresh ? refresh : isFirst ? 401 : replay
             return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!,
-                    Data(isRefresh ? #"{"token":"new","refreshToken":"refresh-2"}"#.utf8 : "[]".utf8))
+                    Data((status == 401 ? #"{"error":"No"}"#
+                        : isRefresh ? #"{"token":"new","refreshToken":"refresh-2"}"# : "[]").utf8))
         }
     }
 

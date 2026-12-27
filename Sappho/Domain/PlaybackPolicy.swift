@@ -21,6 +21,19 @@ enum AuthFailurePolicy {
         statusCode == 401 && !retriedWithFreshToken
     }
 
+    /// Whether the answer to a token refresh is the server's definite no. Every
+    /// other failure (no connection, 5xx, 429, a page from a proxy or from the
+    /// network's sign-in) says nothing about the session, which then stays.
+    static func isRefreshRefused(statusCode: Int, body: Data) -> Bool {
+        (statusCode == 401 || statusCode == 403) && isFromServer(body)
+    }
+
+    /// The server gives its reason as JSON: `{"error": "..."}`.
+    static func isFromServer(_ body: Data) -> Bool {
+        let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any]
+        return object?["error"] is String
+    }
+
     /// True when a 403 body is the server's "change your password first" gate.
     static func isPasswordChangeRequired(statusCode: Int, body: Data) -> Bool {
         guard statusCode == 403,
