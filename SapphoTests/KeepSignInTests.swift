@@ -139,6 +139,39 @@ final class KeepSignInTests: XCTestCase {
         }
     }
 
+    // MARK: iOS ends the time of a background check
+
+    /// The new token is kept: the server does not take the old one again.
+    func testARefreshIsFinishedInTheBackground() async {
+        var log: [String] = []
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        api = SapphoAPI(authRepository: auth, session: URLSession(configuration: configuration), keepAwake: { [auth] in
+            log.append("awake with \(auth!.refreshToken!)")
+            return { log.append("done with \(auth!.refreshToken!)") }
+        })
+        answers(refresh: Answer())
+        let account = auth.accountKey!, api = api!
+        let check = Task { try await api.checkNotifications(limit: 20, account: account) }
+        let answer = MockURLProtocol.requestHandler!
+        MockURLProtocol.requestHandler = { request in
+            if request.url!.path.hasSuffix("auth/refresh") { check.cancel() }
+            return try answer(request)
+        }
+        _ = try? await check.value
+        XCTAssertEqual(auth.refreshToken, "refresh-2")
+        XCTAssertEqual(log, ["awake with refresh-1", "done with refresh-2"])
+
+        // Also when it fails
+        signIn(refreshToken: "refresh-1")
+        log = []
+        answers(refresh: Answer(error: .timedOut))
+        _ = try? await api.getNotifications()
+        XCTAssertEqual(log, ["awake with refresh-1", "done with refresh-1"])
+        let refresh = MockURLProtocol.capturedRequests.last { $0.url!.path.hasSuffix("auth/refresh") }
+        XCTAssertLessThanOrEqual(refresh!.timeoutInterval, 20)
+    }
+
     // MARK: Without a refresh token, from before there were any
 
     func testWithoutARefreshTokenOnlyTheServersRefusalSignsOut() async {

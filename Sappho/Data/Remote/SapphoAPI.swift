@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 enum APIError: Error, LocalizedError {
     case invalidURL
@@ -55,6 +56,24 @@ private actor TokenRefreshCoordinator {
     }
 }
 
+/// Time from iOS to finish something small after the app left the screen.
+@MainActor
+private final class BackgroundTime {
+    private var id = UIBackgroundTaskIdentifier.invalid
+
+    static func begin() -> @MainActor () -> Void {
+        let time = BackgroundTime()
+        time.id = UIApplication.shared.beginBackgroundTask(withName: "Renew the sign-in") { time.end() }
+        return { time.end() }
+    }
+
+    private func end() {
+        guard id != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(id)
+        id = .invalid
+    }
+}
+
 @Observable
 class SapphoAPI {
     private let authRepository: AuthRepository
@@ -62,7 +81,12 @@ class SapphoAPI {
     private let decoder: JSONDecoder
     private let refreshCoordinator = TokenRefreshCoordinator()
 
-    init(authRepository: AuthRepository, session: URLSession = .shared) {
+    /// Asks iOS not to suspend the app until the returned closure is called.
+    typealias KeepAwake = @MainActor () -> (@MainActor () -> Void)
+    private let keepAwake: KeepAwake
+
+    init(authRepository: AuthRepository, session: URLSession = .shared, keepAwake: @escaping KeepAwake = BackgroundTime.begin) {
+        self.keepAwake = keepAwake
         self.authRepository = authRepository
         self.session = session
         self.decoder = JSONDecoder()
@@ -109,7 +133,16 @@ class SapphoAPI {
         guard let refreshToken = signIn.refreshToken else { throw APIError.notAuthenticated }
         try await refreshCoordinator.refresh(refreshToken) { [weak self] in
             guard let self else { throw APIError.notAuthenticated }
-            try await self.performRefresh(at: signIn.serverURL, refreshToken: refreshToken)
+            // The server takes a refresh token once. In the background iOS could
+            // suspend the app between its answer and saving the new one.
+            let done = await self.keepAwake()
+            do {
+                try await self.performRefresh(at: signIn.serverURL, refreshToken: refreshToken)
+            } catch {
+                await done()
+                throw error
+            }
+            await done()
         }
     }
 
@@ -127,7 +160,7 @@ class SapphoAPI {
             throw APIError.invalidURL
         }
 
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: url, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         ClientInfo.apply(to: &request)
