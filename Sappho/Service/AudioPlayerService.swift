@@ -109,7 +109,10 @@ class AudioPlayerService: NSObject {
 
     // MARK: - Initialization
 
-    override init() {
+    private let activateSession: () throws -> Void
+
+    init(activateSession: @escaping () throws -> Void = { try AVAudioSession.sharedInstance().setActive(true) }) {
+        self.activateSession = activateSession
         super.init()
         let savedSpeed = UserDefaults.standard.float(forKey: Self.playbackSpeedKey)
         if savedSpeed > 0 {
@@ -128,7 +131,7 @@ class AudioPlayerService: NSObject {
                 policy: .longFormAudio,
                 options: []
             )
-            try AVAudioSession.sharedInstance().setActive(true)
+            try activateSession()
         } catch {
             print("Failed to configure audio session: \(error)")
         }
@@ -546,7 +549,7 @@ class AudioPlayerService: NSObject {
 
         // Re-activate audio session in case it was deactivated
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            try activateSession()
         } catch {
             print("Failed to reactivate audio session: \(error)")
         }
@@ -1193,7 +1196,7 @@ class AudioPlayerService: NSObject {
                 wasPlaying: wasPlaying
             ) {
                 do {
-                    try AVAudioSession.sharedInstance().setActive(true)
+                    try activateSession()
                 } catch {
                     print("Failed to reactivate audio session after interruption: \(error)")
                 }
@@ -1227,7 +1230,7 @@ class AudioPlayerService: NSObject {
             // New device connected (CarPlay, Bluetooth, etc.)
             // Re-activate session but don't auto-resume — let user press play
             do {
-                try AVAudioSession.sharedInstance().setActive(true)
+                try activateSession()
             } catch {
                 print("Failed to reactivate audio session on route change: \(error)")
             }
@@ -1289,7 +1292,7 @@ class AudioPlayerService: NSObject {
 
         guard currentAudiobook != nil else { return }
         do {
-            try AVAudioSession.sharedInstance().setActive(true)
+            try activateSession()
         } catch {
             print("Failed to reactivate audio session on foreground: \(error)")
         }

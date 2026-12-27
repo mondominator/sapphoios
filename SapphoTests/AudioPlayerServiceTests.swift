@@ -36,6 +36,35 @@ final class AudioPlayerServiceTests: XCTestCase {
         super.tearDown()
     }
 
+    // MARK: - Other apps' audio
+
+    /// iOS starts the app in the background to look for notifications: music
+    /// or a podcast in another app must go on. Opening the app doesn't stop it either.
+    func testOnlyPlayingTakesTheAudioFromOtherApps() throws {
+        var activations = 0
+        playerService = AudioPlayerService(activateSession: { activations += 1 })
+        XCTAssertEqual(activations, 0, "starting the app")
+
+        // A book is loaded and paused.
+        let book = try JSONDecoder().decode(Audiobook.self, from: Data(#"{"id": 1, "title": "A book"}"#.utf8))
+        playerService.currentAudiobook = book
+        playerService.handleAppDidBecomeActive()
+        XCTAssertEqual(activations, 0, "opening the app with a paused book")
+
+        playerService.resume()
+        XCTAssertEqual(activations, 1, "pressing play")
+    }
+
+    /// Starting a book takes the audio before anything is heard.
+    func testStartingABookTakesTheAudio() async throws {
+        var activations = 0
+        playerService = AudioPlayerService(activateSession: { activations += 1 })
+        activations = 0
+        let book = try JSONDecoder().decode(Audiobook.self, from: Data(#"{"id": 1, "title": "A book"}"#.utf8))
+        await playerService.play(audiobook: book)
+        XCTAssertEqual(activations, 1)
+    }
+
     // MARK: - Default State
 
     func testDefaultPlaybackSpeed() {
