@@ -160,6 +160,7 @@ private struct CreateRow: View {
             HStack {
                 Image(systemName: "plus.circle.fill")
                     .font(.sapphoIconSmall)
+                    .accessibilityHidden(true)
                 Text(title)
                     .font(.sapphoSubheadline)
                 Spacer()
@@ -177,7 +178,7 @@ struct CollectionCard: View {
     let collection: Collection
 
     var body: some View {
-        HStack(spacing: 16) {
+        AdaptiveStack(spacing: 16) {
             // Cover stack or placeholder
             ZStack {
                 if let bookIds = collection.bookIds, !bookIds.isEmpty {
@@ -211,7 +212,7 @@ struct CollectionCard: View {
                     Text(collection.name)
                         .font(.sapphoSubheadline)
                         .foregroundColor(.sapphoTextHigh)
-                        .lineLimit(2)
+                        .adaptiveLineLimit(2)
 
                     if collection.isPublic == 1 {
                         Image(systemName: "globe")
@@ -224,12 +225,12 @@ struct CollectionCard: View {
                     Text(description)
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(2)
+                        .adaptiveLineLimit(2)
                 }
 
                 Spacer().frame(height: 4)
 
-                HStack(spacing: 12) {
+                AdaptiveStack(spacing: 12, verticalSpacing: 4) {
                     HStack(spacing: 4) {
                         Image(systemName: "book.closed.fill")
                             .font(.sapphoIconMini)
@@ -252,15 +253,19 @@ struct CollectionCard: View {
                 }
             }
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoDetail)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoDetail)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color.sapphoSurface)
         .cornerRadius(12)
+        .spoken(as: SpokenText.collection(collection))
     }
 }
 
@@ -302,7 +307,7 @@ struct CreateCollectionSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .adaptiveDetent(.medium)
     }
 }
 
@@ -366,6 +371,7 @@ struct CollectionDetailView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
+                            .accessibilityLabel("Collection options")
                     }
                 }
             }

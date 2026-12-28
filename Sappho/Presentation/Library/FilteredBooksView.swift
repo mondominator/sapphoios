@@ -70,6 +70,8 @@ struct FilteredBooksView: View {
                         Image(systemName: "sparkles")
                             .foregroundColor(.sapphoPrimary)
                     }
+                    .accessibilityLabel("Catch me up")
+                    .accessibilityHint("Writes a recap of this series")
                 }
             }
         }
@@ -136,7 +138,7 @@ struct SeriesHeaderView: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            HStack(spacing: 24) {
+            AdaptiveStack(spacing: 24, verticalSpacing: 16) {
                 StatItem(
                     icon: "book.closed.fill",
                     value: "\(audiobooks.count)",
@@ -147,6 +149,7 @@ struct SeriesHeaderView: View {
                 StatItem(
                     icon: "clock",
                     value: formatDuration(totalDuration),
+                    spokenValue: SpokenText.duration(totalDuration),
                     label: "Total",
                     color: .sapphoPrimary
                 )
@@ -182,6 +185,7 @@ struct SeriesHeaderView: View {
 struct StatItem: View {
     let icon: String
     let value: String
+    var spokenValue: String?
     let label: String
     let color: Color
 
@@ -199,6 +203,7 @@ struct StatItem: View {
                 .font(.sapphoSmall)
                 .foregroundColor(.sapphoTextMuted)
         }
+        .spoken(as: "\(label): \(spokenValue ?? value)")
     }
 }
 
@@ -218,7 +223,7 @@ struct BookListItem: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             // Cover
             CoverImage(audiobookId: audiobook.id, contentMode: .fit)
                 .frame(width: 70, height: 70)
@@ -241,13 +246,13 @@ struct BookListItem: View {
                 Text(audiobook.title)
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoTextHigh)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
                 if let narrator = audiobook.narrator {
                     Text("Narrated by \(narrator)")
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                 }
 
                 audiobook.sourceTag(style: .inline)
@@ -255,7 +260,7 @@ struct BookListItem: View {
                 Spacer().frame(height: 4)
 
                 // Duration and progress
-                HStack(spacing: 12) {
+                AdaptiveStack(spacing: 12, verticalSpacing: 4) {
                     if let duration = audiobook.duration {
                         HStack(spacing: 4) {
                             Image(systemName: "clock")
@@ -304,15 +309,19 @@ struct BookListItem: View {
                 }
             }
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoDetail)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoDetail)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color.sapphoSurface)
         .cornerRadius(12)
+        .spoken(as: SpokenText.book(audiobook, details: [.seriesPosition, .narrator, .duration, .rating]))
     }
 
     private func formatSeriesPosition(_ position: Float) -> String {
@@ -340,16 +349,20 @@ struct SeriesRecapSheet: View {
                     VStack(spacing: 16) {
                         ProgressView()
                             .scaleEffect(1.2)
+                            .accessibilityHidden(true)
                         Text("Generating your personalized recap...")
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoTextMuted)
+                            .multilineTextAlignment(.center)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .announces("Generating your recap")
                 } else if let error = errorMessage {
                     VStack(spacing: 16) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.sapphoDisplayMedium)
                             .foregroundColor(.sapphoWarning)
+                            .accessibilityHidden(true)
                         Text(error)
                             .font(.sapphoBody)
                             .foregroundColor(.sapphoTextMuted)
@@ -360,6 +373,7 @@ struct SeriesRecapSheet: View {
                         .buttonStyle(SapphoPrimaryButtonStyle())
                     }
                     .padding(32)
+                    .announces(error)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if let recap = recap {
                     ScrollView {
@@ -386,6 +400,7 @@ struct SeriesRecapSheet: View {
                                 Text("Books covered:")
                                     .font(.sapphoCaption)
                                     .foregroundColor(.sapphoTextMuted)
+                                    .accessibilityAddTraits(.isHeader)
 
                                 ForEach(recap.booksIncluded) { book in
                                     HStack(spacing: 8) {
@@ -393,17 +408,22 @@ struct SeriesRecapSheet: View {
                                             Text("#\(String(format: "%.0f", pos))")
                                                 .font(.sapphoSmall)
                                                 .foregroundColor(.sapphoPrimary)
-                                                .frame(width: 30)
+                                                .frame(minWidth: 30)
                                         }
                                         Text(book.title)
                                             .font(.sapphoSmall)
                                             .foregroundColor(.sapphoTextMedium)
                                     }
+                                    .spoken(as: SpokenText.join([
+                                        book.position.map { "Book \(SpokenText.seriesNumber(Float($0)))" },
+                                        book.title,
+                                    ]))
                                 }
                             }
                         }
                         .padding(16)
                     }
+                    .announces("Recap ready")
                 }
             }
             .background(Color.sapphoBackground)

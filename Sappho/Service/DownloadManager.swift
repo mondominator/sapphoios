@@ -554,9 +554,12 @@ class DownloadManager: NSObject {
             saveMetadata()
         }
         removePendingMeta(audiobookId)
+        VoiceOver.announce("\(meta?.title ?? "Book") downloaded")
     }
 
     private func failDownload(audiobookId: Int, message: String) {
+        let title = (pendingMeta[audiobookId] ?? cachedMeta[audiobookId])?.title ?? "Book"
+        VoiceOver.announce("\(title): download failed. \(message)")
         downloads[audiobookId] = .failed(message: message)
         downloadTasks.removeValue(forKey: audiobookId)
         removePendingMeta(audiobookId)

@@ -18,6 +18,13 @@ final class CarPlayNowPlayingManager {
         configureTemplate()
     }
 
+    /// The buttons have no text; the picture carries the name for VoiceOver.
+    private static func symbol(_ name: String, label: String) -> UIImage {
+        let image = UIImage(systemName: name) ?? UIImage()
+        image.accessibilityLabel = label
+        return image
+    }
+
     private func configureTemplate() {
         let nowPlaying = CPNowPlayingTemplate.shared
 
@@ -27,19 +34,19 @@ final class CarPlayNowPlayingManager {
 
         // Build custom buttons
         let chapterBackButton = CPNowPlayingImageButton(
-            image: UIImage(systemName: "backward.end.fill") ?? UIImage()
+            image: Self.symbol("backward.end.fill", label: "Previous chapter")
         ) { [weak self] _ in
             self?.jumpToPreviousChapter()
         }
 
         let chapterForwardButton = CPNowPlayingImageButton(
-            image: UIImage(systemName: "forward.end.fill") ?? UIImage()
+            image: Self.symbol("forward.end.fill", label: "Next chapter")
         ) { [weak self] _ in
             self?.jumpToNextChapter()
         }
 
         let speedButton = CPNowPlayingImageButton(
-            image: UIImage(systemName: "gauge.with.needle.fill") ?? UIImage()
+            image: Self.symbol("gauge.with.needle.fill", label: "Playback speed")
         ) { [weak self] _ in
             self?.cyclePlaybackSpeed()
         }
@@ -47,7 +54,7 @@ final class CarPlayNowPlayingManager {
         // Road noise loses you a line far more often than it loses you a
         // chapter, so a short rewind earns its slot ahead of chapter-back.
         let backThirtyButton = CPNowPlayingImageButton(
-            image: UIImage(systemName: "gobackward.30") ?? UIImage()
+            image: Self.symbol("gobackward.30", label: "Skip back 30 seconds")
         ) { [weak self] _ in
             self?.audioPlayer?.skipBackward(seconds: 30)
         }
@@ -55,7 +62,7 @@ final class CarPlayNowPlayingManager {
         // Sleep timer is a signature audiobook control and had no CarPlay
         // affordance at all -- you had to pick up the phone to set it.
         let sleepButton = CPNowPlayingImageButton(
-            image: UIImage(systemName: "moon.zzz.fill") ?? UIImage()
+            image: Self.symbol("moon.zzz.fill", label: "Sleep timer")
         ) { [weak self] _ in
             self?.cycleSleepTimer()
         }

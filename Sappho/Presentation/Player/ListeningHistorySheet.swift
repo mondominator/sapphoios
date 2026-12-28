@@ -14,6 +14,7 @@ struct ListeningHistorySheet: View {
             Group {
                 if isLoading {
                     ProgressView()
+                        .accessibilityLabel("Loading")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if sessions.isEmpty {
                     Text("No listening history yet")
@@ -29,10 +30,12 @@ struct ListeningHistorySheet: View {
                                 Text(formatSessionDate(session.startedAt))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
-                                HStack(spacing: 4) {
+                                AdaptiveStack(spacing: 4) {
                                     Text(formatPosition(session.startPosition))
-                                    Text("\u{2192}")
-                                        .foregroundColor(.secondary)
+                                    UsualSizeOnly {
+                                        Text("\u{2192}")
+                                            .foregroundColor(.secondary)
+                                    }
                                     if let end = session.endPosition {
                                         Text(formatPosition(end))
                                         let duration = (end - session.startPosition) / 60
@@ -53,6 +56,13 @@ struct ListeningHistorySheet: View {
                             }
                             .padding(.vertical, 4)
                         }
+                        .accessibilityLabel(SpokenText.session(
+                            date: formatSessionDate(session.startedAt),
+                            start: session.startPosition,
+                            end: session.endPosition,
+                            chapter: chapterAt(position: session.startPosition)
+                        ))
+                        .accessibilityHint("Goes to where this session started")
                     }
                     .listStyle(.plain)
                 }

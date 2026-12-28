@@ -25,6 +25,8 @@ enum UITestLaunch {
         } else if arguments.contains(libraryFixture) {
             URLProtocol.registerClass(UITestLibraryFixture.self)
             authRepository.useInMemorySession(serverURL: URL(string: "http://\(UITestLibraryFixture.host)")!, token: "ui-test")
+        } else if arguments.contains(UITestBookshelf.argument) {
+            UITestBookshelf.apply(authRepository: authRepository, audioPlayer: audioPlayer)
         }
     }
 }

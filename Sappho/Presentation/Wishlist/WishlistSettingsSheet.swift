@@ -48,6 +48,7 @@ struct WishlistSettingsSheet: View {
                         Text(error)
                             .font(.sapphoDetail)
                             .foregroundColor(.sapphoError)
+                            .announces(error)
                     }
                 }
             }

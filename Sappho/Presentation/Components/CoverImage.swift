@@ -134,6 +134,7 @@ final class ImageLoader {
 // MARK: - CoverImage View
 
 /// Reusable cover image view with two-tier caching, loading state, and error fallback.
+/// VoiceOver skips it: the title is always said by the card, row or page around it.
 struct CoverImage: View {
     @Environment(\.sapphoAPI) private var api
     let audiobookId: Int
@@ -172,6 +173,7 @@ struct CoverImage: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .accessibilityHidden(true)
         .onAppear {
             loader.load(url: api?.coverURL(for: audiobookId), headers: api?.authHeaders ?? [:])
         }

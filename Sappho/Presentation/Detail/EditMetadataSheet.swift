@@ -106,9 +106,10 @@ struct EditMetadataSheet: View {
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background(Color.sapphoPrimary)
+                .background(Color.sapphoPrimaryFill)
                 .cornerRadius(10)
             }
+            .accessibilityLabel(isSearching ? "Searching metadata" : "Search metadata")
             .disabled(isSearching)
 
             if showSearchResults {
@@ -118,6 +119,7 @@ struct EditMetadataSheet: View {
                         .foregroundColor(.sapphoTextMuted)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
+                        .announces("No results found")
                 } else {
                     VStack(spacing: 0) {
                         ForEach(searchResults) { result in
@@ -127,6 +129,13 @@ struct EditMetadataSheet: View {
                                 searchResultRow(result)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(SpokenText.join([
+                                SpokenText.byline(title: result.title ?? "Unknown Title", author: result.author),
+                                result.source.map { "From \($0)" },
+                                result.hasChapters == true ? "Has chapters" : nil,
+                                result.asin.flatMap { $0.isEmpty ? nil : "ASIN \($0)" },
+                            ]))
+                            .accessibilityHint("Fills in the fields below")
 
                             if result.id != searchResults.last?.id {
                                 Divider()
@@ -136,6 +145,7 @@ struct EditMetadataSheet: View {
                     }
                     .background(Color.sapphoSurface)
                     .cornerRadius(10)
+                    .announces(searchResults.isEmpty ? nil : "Found \(SpokenText.count(searchResults.count, "result"))")
                 }
             }
         }
@@ -162,16 +172,16 @@ struct EditMetadataSheet: View {
                 Text(result.title ?? "Unknown Title")
                     .font(.sapphoBodyMedium)
                     .foregroundColor(.sapphoTextHigh)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
                 if let resultAuthor = result.author, !resultAuthor.isEmpty {
                     Text(resultAuthor)
                         .font(.sapphoCaption)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                 }
 
-                HStack(spacing: 8) {
+                AdaptiveStack(spacing: 8, verticalSpacing: 4) {
                     if let source = result.source {
                         Text(source)
                             .font(.sapphoSmall)
@@ -283,10 +293,11 @@ struct EditMetadataSheet: View {
                         }
                     }
                     .frame(width: 44, height: 44)
-                    .background(asin.trimmingCharacters(in: .whitespaces).isEmpty ? Color.sapphoDisabled : Color.sapphoPrimary)
+                    .background(asin.trimmingCharacters(in: .whitespaces).isEmpty ? Color.sapphoDisabled : Color.sapphoPrimaryFill)
                     .foregroundColor(.white)
                     .cornerRadius(10)
                 }
+                .accessibilityLabel(isFetchingChapters ? "Fetching chapters" : "Fetch chapters for this ASIN")
                 .disabled(asin.trimmingCharacters(in: .whitespaces).isEmpty || isFetchingChapters)
             }
         }
@@ -312,6 +323,7 @@ struct EditMetadataSheet: View {
                 .font(.sapphoBody)
                 .foregroundColor(.sapphoTextHigh)
                 .scrollContentBackground(.hidden)
+                .accessibilityLabel("Description")
                 .padding(12)
                 .frame(minHeight: 120)
                 .background(Color.sapphoSurface)
@@ -338,7 +350,7 @@ struct EditMetadataSheet: View {
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(Color.sapphoPrimary)
+                .background(Color.sapphoPrimaryFill)
                 .cornerRadius(10)
             }
             .disabled(isSaving || isSavingAndEmbedding)
@@ -358,7 +370,7 @@ struct EditMetadataSheet: View {
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 14)
-                .background(Color.sapphoWarning)
+                .background(Color.sapphoWarningFill)
                 .cornerRadius(10)
             }
             .disabled(isSaving || isSavingAndEmbedding)
@@ -370,9 +382,11 @@ struct EditMetadataSheet: View {
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(.system(size: 12, weight: .semibold))
+            .font(.sappho(12, weight: .semibold))
             .foregroundColor(.sapphoTextMuted)
             .tracking(0.8)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func metadataField(
@@ -385,7 +399,8 @@ struct EditMetadataSheet: View {
             .foregroundColor(.sapphoTextHigh)
             .keyboardType(keyboard)
             .autocorrectionDisabled()
-            .padding(12)
+            .accessibilityLabel(placeholder)
+            .fieldPadding(12)
             .background(Color.sapphoSurface)
             .cornerRadius(10)
             .overlay(
@@ -442,7 +457,7 @@ struct EditMetadataSheet: View {
         if let v = result.language, !v.isEmpty { language = v }
         if let v = result.image, !v.isEmpty { coverUrl = v }
 
-        withAnimation { showSearchResults = false }
+        withAnimation(Motion.animation(.default)) { showSearchResults = false }
     }
 
     // MARK: - Search Metadata

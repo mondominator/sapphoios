@@ -50,30 +50,33 @@ struct HomeView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "wifi.slash")
                                 .font(.sapphoDetail)
+                                .accessibilityHidden(true)
                             Text("No internet connection")
                                 .font(.sapphoCaption)
                             Spacer()
-                            Button("Retry") {
+                            Button {
                                 Task { await loadData() }
+                            } label: {
+                                Text("Retry")
+                                    .font(.sapphoCaption)
+                                    .growTapArea(12, 14)
                             }
-                            .font(.sapphoCaption)
+                            .trimTapArea(12, 14)
                             .foregroundColor(.white)
-                            .accessibilityHint("Double tap to retry connection")
+                            .accessibilityHint("Tries to connect again")
                         }
                         .foregroundColor(.white)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
                         .background(Color.sapphoError.opacity(0.9))
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("No internet connection")
-                        .accessibilityAddTraits(.isStaticText)
+                        .announces("No internet connection")
                     }
 
                     if let wrap = wrapModel.wrap, wrapModel.showsBanner(isAdmin: authRepository.isAdmin) {
                         WrapBannerView(
                             wrap: wrap,
                             onOpen: { wrapModel.openStory() },
-                            onDismiss: { withAnimation { wrapModel.dismissBanner() } }
+                            onDismiss: { withAnimation(Motion.animation(.default)) { wrapModel.dismissBanner() } }
                         )
                         .padding(.top, 12)
                         .transition(.opacity)
@@ -223,8 +226,9 @@ struct AudiobookSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title)
-                .font(.system(size: titleSize, weight: .bold))
+                .font(.sappho(titleSize, weight: .bold))
                 .foregroundColor(.sapphoTextHigh)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.horizontal, 16)
 
             ScrollView(.horizontal, showsIndicators: false) {
@@ -277,11 +281,10 @@ struct AudiobookCard: View {
                                 .fill(Color.sapphoSuccess)
                                 .frame(width: 24, height: 24)
                             Image(systemName: "checkmark")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.sappho(12, weight: .bold))
                                 .foregroundColor(.white)
                         }
                         .padding(6)
-                        .accessibilityLabel("Completed")
                     }
 
                     Spacer()
@@ -291,7 +294,6 @@ struct AudiobookCard: View {
                         BookmarkRibbon()
                             .fill(Color.sapphoPrimary)
                             .frame(width: 28, height: 28)
-                            .accessibilityLabel("In reading list")
                     }
                 }
 
@@ -318,15 +320,12 @@ struct AudiobookCard: View {
                         }
                     }
                     .frame(height: 6)
-                    .accessibilityLabel("\(Int(progressPercent * 100)) percent complete")
                 }
             }
         }
         .frame(width: cardSize, height: cardSize)
         .clipShape(RoundedRectangle(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(audiobook.title), by \(audiobook.author ?? "Unknown Author")\(audiobook.progress?.completed == 1 ? ", Completed" : progressPercent > 0 ? ", \(Int(progressPercent * 100)) percent complete" : "")\(audiobook.isQueued == true ? ", In reading list" : "")\(audiobook.sourceAccessibilitySuffix)")
-        .accessibilityHint("Double tap to view details")
+        .spoken(as: SpokenText.book(audiobook))
     }
 }
 

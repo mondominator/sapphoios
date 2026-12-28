@@ -4,6 +4,7 @@ struct GenresListView: View {
     @Environment(\.sapphoAPI) private var api
     @State private var genres: [GenreInfo] = []
     @State private var load = ListLoadState()
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Group {
@@ -21,10 +22,13 @@ struct GenresListView: View {
                 )
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [
-                        GridItem(.flexible(), spacing: 12),
-                        GridItem(.flexible(), spacing: 12)
-                    ], spacing: 12) {
+                    LazyVGrid(
+                        columns: Array(
+                            repeating: GridItem(.flexible(), spacing: 12),
+                            count: typeSize.isAccessibilitySize ? 1 : 2
+                        ),
+                        spacing: 12
+                    ) {
                         ForEach(genres) { genreInfo in
                             NavigationLink {
                                 FilteredBooksView(
@@ -125,7 +129,7 @@ struct GenreCard: View {
 
                 Text("\(genreInfo.count)")
                     .font(.sapphoCaption)
-                    .foregroundColor(.white.opacity(0.8))
+                    .foregroundColor(Color.white.faint(0.8))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(Color.white.opacity(0.2))
@@ -137,18 +141,19 @@ struct GenreCard: View {
             Text(genreInfo.genre)
                 .font(.sapphoSubheadline)
                 .foregroundColor(.white)
-                .lineLimit(2)
+                .adaptiveLineLimit(2)
 
             Text("\(genreInfo.count) \(genreInfo.count == 1 ? "book" : "books")")
                 .font(.sapphoSmall)
-                .foregroundColor(.white.opacity(0.7))
+                .foregroundColor(Color.white.faint(0.7))
         }
         .padding(16)
-        .frame(height: 140)
+        .adaptiveHeight(140)
         .background(
             LinearGradient(colors: gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .cornerRadius(16)
+        .spoken(as: "\(genreInfo.genre), \(SpokenText.count(genreInfo.count, "book"))")
     }
 }
 

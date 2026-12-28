@@ -149,6 +149,7 @@ struct ProfileView: View {
                                 Text(avatarInitial)
                                     .font(.sapphoTitleMedium)
                                     .foregroundColor(.sapphoTextHigh)
+                                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             }
                         }
                     }
@@ -163,19 +164,25 @@ struct ProfileView: View {
                         .frame(maxWidth: .infinity)
                         .frame(height: 20)
                         .background(Color.sapphoBackground.opacity(0.7))
+                        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                 }
                 .frame(width: 100, height: 100)
                 .clipShape(Circle())
             }
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Change photo")
 
         // Remove photo link
         if user?.avatar != nil {
-            Button("Remove photo") {
+            Button {
                 Task { await deleteAvatar() }
+            } label: {
+                Text("Remove photo")
+                    .font(.sapphoSmallMedium)
+                    .growTapArea(12, 15)
             }
-            .font(.sapphoSmallMedium)
+            .trimTapArea(12, 15)
             .foregroundColor(.sapphoTextMuted)
             .padding(.top, 4)
         } else {
@@ -186,6 +193,8 @@ struct ProfileView: View {
         Text(currentName)
             .font(.sapphoHeadline)
             .foregroundColor(.sapphoTextHigh)
+            .multilineTextAlignment(.center)
+            .accessibilityAddTraits(.isHeader)
             .padding(.top, 8)
 
         // Member since
@@ -203,7 +212,7 @@ struct ProfileView: View {
     private func statsSection(stats: UserStats) -> some View {
         let (hours, minutes) = formatListenTime(stats.totalListenTime)
 
-        HStack(spacing: 0) {
+        AdaptiveStack(verticalAlignment: .center, spacing: 0, verticalSpacing: 16) {
             // Listen Time
             VStack(spacing: 2) {
                 HStack(alignment: .bottom, spacing: 0) {
@@ -228,11 +237,14 @@ struct ProfileView: View {
                     .foregroundColor(.sapphoTextMuted)
             }
             .frame(maxWidth: .infinity)
+            .spoken(as: "\(SpokenText.duration(stats.totalListenTime)) listened")
 
             // Divider
-            Rectangle()
-                .fill(Color.sapphoBorder)
-                .frame(width: 1, height: 40)
+            UsualSizeOnly {
+                Rectangle()
+                    .fill(Color.sapphoBorder)
+                    .frame(width: 1, height: 40)
+            }
 
             // Finished
             VStack(spacing: 2) {
@@ -244,11 +256,14 @@ struct ProfileView: View {
                     .foregroundColor(.sapphoTextMuted)
             }
             .frame(maxWidth: .infinity)
+            .spoken(as: "\(SpokenText.count(stats.booksCompleted, "book")) finished")
 
             // Divider
-            Rectangle()
-                .fill(Color.sapphoBorder)
-                .frame(width: 1, height: 40)
+            UsualSizeOnly {
+                Rectangle()
+                    .fill(Color.sapphoBorder)
+                    .frame(width: 1, height: 40)
+            }
 
             // In Progress
             VStack(spacing: 2) {
@@ -260,6 +275,7 @@ struct ProfileView: View {
                     .foregroundColor(.sapphoTextMuted)
             }
             .frame(maxWidth: .infinity)
+            .spoken(as: "\(SpokenText.count(stats.currentlyListening, "book")) in progress")
         }
         .padding(.vertical, 16)
 
@@ -325,6 +341,10 @@ struct ProfileView: View {
             RoundedRectangle(cornerRadius: 8)
                 .fill(Color.sapphoSurfaceSlate)
         )
+        .spoken(as: SpokenText.join([
+            SpokenText.byline(title: book.title, author: book.author),
+            SpokenText.progress(position: book.position, duration: book.duration, completed: book.completed == 1),
+        ]))
     }
 
     // MARK: - Account Section
@@ -364,7 +384,7 @@ struct ProfileView: View {
                     .foregroundColor(.white)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Color.sapphoPrimary)
+                    .background(Color.sapphoPrimaryFill)
                     .cornerRadius(8)
             }
             .disabled(isSaving)
@@ -377,6 +397,7 @@ struct ProfileView: View {
                     .foregroundColor(message.hasPrefix("Error") ? .sapphoError : .sapphoSuccess)
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
+                    .announces(message)
             }
         }
     }
@@ -395,7 +416,7 @@ struct ProfileView: View {
 
             if !showPasswordSection {
                 Button {
-                    withAnimation { showPasswordSection = true }
+                    withAnimation(Motion.animation(.default)) { showPasswordSection = true }
                 } label: {
                     Text("Change Password")
                         .font(.sapphoDetail)
@@ -423,14 +444,15 @@ struct ProfileView: View {
                             Text(error)
                                 .font(.sapphoTinyDetail)
                                 .foregroundColor(.sapphoError)
+                                .announces(error)
                         }
                     }
 
                     // Button row
-                    HStack(spacing: 12) {
+                    AdaptiveStack(spacing: 12) {
                         // Cancel
                         Button {
-                            withAnimation {
+                            withAnimation(Motion.animation(.default)) {
                                 showPasswordSection = false
                                 currentPassword = ""
                                 newPassword = ""
@@ -447,6 +469,7 @@ struct ProfileView: View {
                                     RoundedRectangle(cornerRadius: 8)
                                         .stroke(Color.sapphoBorder, lineWidth: 1)
                                 )
+                                .contentShape(Rectangle())
                         }
 
                         // Change Password
@@ -458,14 +481,14 @@ struct ProfileView: View {
                                 .foregroundColor(.white)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 14)
-                                .background(Color.sapphoPrimary)
+                                .background(Color.sapphoPrimaryFill)
                                 .cornerRadius(8)
                         }
                         .disabled(isChangingPassword)
                     }
                 }
                 .padding(.horizontal, 16)
-                .transition(.opacity.combined(with: .move(edge: .top)))
+                .transition(Motion.transition(.opacity.combined(with: .move(edge: .top))))
             }
         }
     }
@@ -488,6 +511,7 @@ struct ProfileView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "gearshape")
                         .font(.sapphoSubheadline)
+                        .accessibilityHidden(true)
                     Text("Playback and Notifications")
                         .font(.sapphoDetail)
                 }
@@ -517,27 +541,31 @@ struct ProfileView: View {
 
             // Version info card
             VStack(spacing: 0) {
-                HStack {
+                AdaptiveStack {
                     Text("App Version")
                         .font(.sapphoDetail)
                         .foregroundColor(.sapphoTextMuted)
-                    Spacer()
+                    UsualSizeOnly { Spacer() }
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0")
                         .font(.sapphoDetail)
                         .foregroundColor(.sapphoTextHigh)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
 
                 if let version = serverVersion {
                     Spacer().frame(height: 8)
-                    HStack {
+                    AdaptiveStack {
                         Text("Server Version")
                             .font(.sapphoDetail)
                             .foregroundColor(.sapphoTextMuted)
-                        Spacer()
+                        UsualSizeOnly { Spacer() }
                         Text(version)
                             .font(.sapphoDetail)
                             .foregroundColor(.sapphoTextHigh)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityElement(children: .combine)
                 }
             }
             .padding(16)
@@ -554,6 +582,7 @@ struct ProfileView: View {
                 HStack(spacing: 8) {
                     Image(systemName: "rectangle.portrait.and.arrow.right")
                         .font(.sapphoSubheadline)
+                        .accessibilityHidden(true)
                     Text("Logout")
                         .font(.sapphoDetailMedium)
                 }
@@ -571,16 +600,19 @@ struct ProfileView: View {
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(.system(size: 12, weight: .medium))
+            .font(.sappho(12, weight: .medium))
             .foregroundColor(.sapphoTextMuted)
             .tracking(0.5)
+            .accessibilityLabel(text)
+            .accessibilityAddTraits(.isHeader)
     }
 
     private func outlinedTextField(_ label: String, text: Binding<String>) -> some View {
         TextField(label, text: text)
             .font(.sapphoDetail)
             .foregroundStyle(Color.sapphoTextHigh)
-            .padding(12)
+            .accessibilityLabel(label)
+            .fieldPadding(12)
             .background(Color.clear)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
@@ -592,7 +624,8 @@ struct ProfileView: View {
         SecureField(label, text: text)
             .font(.sapphoDetail)
             .foregroundStyle(Color.sapphoTextHigh)
-            .padding(12)
+            .accessibilityLabel(label)
+            .fieldPadding(12)
             .background(Color.clear)
             .overlay(
                 RoundedRectangle(cornerRadius: 8)
@@ -756,7 +789,7 @@ struct ProfileView: View {
 
         do {
             try await api?.updatePassword(currentPassword: currentPassword, newPassword: newPassword)
-            withAnimation {
+            withAnimation(Motion.animation(.default)) {
                 showPasswordSection = false
                 currentPassword = ""
                 newPassword = ""
@@ -855,17 +888,24 @@ struct DownloadsView: View {
                         HStack {
                             Image(systemName: "internaldrive")
                                 .foregroundColor(.sapphoPrimary)
+                                .accessibilityHidden(true)
                             Text("Using \(formatSize(downloadManager.totalDownloadSize()))")
                                 .font(.sapphoCaption)
                                 .foregroundColor(.sapphoTextMuted)
 
                             Spacer()
 
-                            Button("Clear All") {
+                            Button {
                                 downloadManager.clearAllDownloads()
                                 loadDownloads()
+                                VoiceOver.announce("All downloads removed")
+                            } label: {
+                                Text("Clear All")
+                                    .font(.sapphoCaption)
+                                    .growTapArea(12, 14)
                             }
-                            .font(.sapphoCaption)
+                            .trimTapArea(12, 14)
+                            .accessibilityLabel("Clear all downloads")
                             .foregroundColor(.sapphoError)
                         }
                         .padding(.horizontal, 16)
@@ -877,13 +917,12 @@ struct DownloadsView: View {
                                 } label: {
                                     DownloadedBookRow(
                                         audiobook: audiobook,
-                                        onDelete: {
-                                            downloadManager.removeDownload(audiobookId: audiobook.id)
-                                            loadDownloads()
-                                        }
+                                        onDelete: { remove(audiobook) }
                                     )
                                 }
                                 .buttonStyle(.plain)
+                                // The row is one element; its trash button is this.
+                                .accessibilityAction(named: "Delete download") { remove(audiobook) }
                             }
                         }
                         .padding(.horizontal, 16)
@@ -903,6 +942,12 @@ struct DownloadsView: View {
         }
     }
 
+    private func remove(_ audiobook: Audiobook) {
+        downloadManager.removeDownload(audiobookId: audiobook.id)
+        loadDownloads()
+        VoiceOver.announce("Download removed")
+    }
+
     private func loadDownloads() {
         downloadedBooks = downloadManager.downloadedAudiobooks()
     }
@@ -920,7 +965,7 @@ struct DownloadedBookRow: View {
     let onDelete: () -> Void
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             // Cover
             CoverImage(audiobookId: audiobook.id)
                 .frame(width: 60, height: 85)
@@ -931,13 +976,13 @@ struct DownloadedBookRow: View {
                 Text(audiobook.title)
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoTextHigh)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
                 if let author = audiobook.author {
                     Text(author)
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                 }
 
                 if let duration = audiobook.duration {
@@ -964,7 +1009,7 @@ struct DownloadedBookRow: View {
                 .foregroundColor(.sapphoSuccess)
             }
 
-            Spacer()
+            UsualSizeOnly { Spacer() }
 
             // Delete button
             Button(role: .destructive) {
@@ -973,19 +1018,24 @@ struct DownloadedBookRow: View {
                 Image(systemName: "trash")
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoError)
+                    .padding(8)
+                    .growTapArea(5, 5)
             }
             .buttonStyle(.plain)
-            .padding(8)
+            .trimTapArea(5, 5)
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoDetail)
-                .foregroundColor(.sapphoTextMuted)
+            UsualSizeOnly {
+                Image(systemName: "chevron.right")
+                    .font(.sapphoDetail)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color.sapphoSurface)
         .cornerRadius(12)
+        .spoken(as: SpokenText.book(audiobook, details: [.duration, .downloaded]))
     }
-
 }
 
 struct AdminView: View {
@@ -1007,6 +1057,7 @@ struct AdminView: View {
                     HStack {
                         Image(systemName: "arrow.clockwise")
                             .foregroundColor(.sapphoPrimary)
+                            .accessibilityHidden(true)
                         Text("Scan for New Books")
                         Spacer()
                         if isScanning {
@@ -1022,6 +1073,7 @@ struct AdminView: View {
                     HStack {
                         Image(systemName: "arrow.triangle.2.circlepath")
                             .foregroundColor(.sapphoWarning)
+                            .accessibilityHidden(true)
                         Text("Force Full Rescan")
                         Spacer()
                         if isScanning {
@@ -1035,6 +1087,7 @@ struct AdminView: View {
                     Text(message)
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoSuccess)
+                        .announces(message)
                 }
             }
 
@@ -1046,6 +1099,7 @@ struct AdminView: View {
                     HStack {
                         Image(systemName: "person.badge.plus")
                             .foregroundColor(.sapphoPrimary)
+                            .accessibilityHidden(true)
                         Text("Add New User")
                     }
                 }
@@ -1161,10 +1215,10 @@ struct AdminUserRow: View {
                 AdminUserDetailView(user: user)
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
+                    AdaptiveStack {
                         Text(user.username)
                             .foregroundColor(.sapphoTextHigh)
-                            .lineLimit(1)
+                            .adaptiveLineLimit(1)
                             .truncationMode(.tail)
 
                         if user.isAdminUser {
@@ -1180,7 +1234,7 @@ struct AdminUserRow: View {
                         Text(email)
                             .font(.sapphoSmall)
                             .foregroundColor(.sapphoTextMuted)
-                            .lineLimit(1)
+                            .adaptiveLineLimit(1)
                             .truncationMode(.middle)
                     }
 
@@ -1197,8 +1251,11 @@ struct AdminUserRow: View {
             } label: {
                 Image(systemName: "trash")
                     .foregroundColor(.sapphoError)
+                    .growTapArea(13, 13)
             }
             .buttonStyle(.borderless)
+            .trimTapArea(13, 13)
+            .accessibilityLabel("Delete user \(user.username)")
         }
     }
 
@@ -1206,7 +1263,7 @@ struct AdminUserRow: View {
         Text(title)
             .font(.sapphoSmall)
             .foregroundColor(color)
-            .lineLimit(1)
+            .adaptiveLineLimit(1)
             .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 2)
@@ -1246,6 +1303,7 @@ struct CreateUserSheet: View {
                         Label(errorMessage, systemImage: "exclamationmark.circle.fill")
                             .font(.sapphoDetail)
                             .foregroundColor(.sapphoError)
+                            .announces(errorMessage)
                     }
                 }
             }
@@ -1276,7 +1334,7 @@ struct CreateUserSheet: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .adaptiveDetent(.medium)
     }
 }
 

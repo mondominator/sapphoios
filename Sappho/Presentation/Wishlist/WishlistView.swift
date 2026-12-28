@@ -87,7 +87,9 @@ struct WishlistView: View {
     }
 
     private func remove(_ item: WishlistItem) {
-        Task { _ = await store.remove(item) }
+        Task {
+            if await store.remove(item) { VoiceOver.announce("\(item.text) removed") }
+        }
     }
 
     /// The field stays above the list, so a new line at its end can scroll into view.
@@ -99,7 +101,7 @@ struct WishlistView: View {
                 lines(list)
                     .onChange(of: linesAdded) {
                         guard let last = list.items.last else { return }
-                        withAnimation { scroll.scrollTo(last.id, anchor: .bottom) }
+                        withAnimation(Motion.animation(.default)) { scroll.scrollTo(last.id, anchor: .bottom) }
                     }
             }
         }
@@ -117,8 +119,17 @@ struct WishlistView: View {
                     .listRowSeparator(.hidden)
             }
 
-            ForEach(list.items) { item in
+            ForEach(Array(list.items.enumerated()), id: \.element.id) { index, item in
                 row(item, showsName: list.isPublic)
+                    // Dragging, for people who cannot drag.
+                    .accessibilityActions {
+                        if list.canManage && index > 0 {
+                            Button("Move up") { move(from: IndexSet(integer: index), to: index - 1) }
+                        }
+                        if list.canManage && index < list.items.count - 1 {
+                            Button("Move down") { move(from: IndexSet(integer: index), to: index + 2) }
+                        }
+                    }
             }
             .onMove(perform: list.canManage ? move : nil)
 
@@ -146,7 +157,7 @@ struct WishlistView: View {
     }
 
     private var addRow: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             TextField("Add a book or author", text: $store.newText)
                 .font(.sapphoBody)
                 .foregroundColor(.sapphoTextHigh)
@@ -154,18 +165,24 @@ struct WishlistView: View {
                 .submitLabel(.done)
                 .onSubmit(add)
                 .padding(12)
+                .contentShape(Rectangle())
+                .onTapGesture { isFieldFocused = true }
                 .background(Color.sapphoSurface)
                 .cornerRadius(10)
 
-            Button("Add", action: add)
-                .font(.sapphoSubheadline)
-                .foregroundColor(.white)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
-                .background(Color.sapphoPrimary.opacity(canAdd ? 1 : 0.4))
-                .cornerRadius(10)
-                .buttonStyle(.plain)
-                .disabled(!canAdd)
+            Button(action: add) {
+                Text("Add")
+                    .font(.sapphoSubheadline)
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 12)
+                    .background(Color.sapphoPrimaryFill.opacity(canAdd ? 1 : 0.4))
+                    .cornerRadius(10)
+                    .growTapArea(0, 1)
+            }
+            .trimTapArea(0, 1)
+            .buttonStyle(.plain)
+            .disabled(!canAdd)
         }
     }
 
@@ -209,8 +226,12 @@ struct WishlistView: View {
     private func add() {
         guard canAdd else { return }
         isAdding = true
+        let text = WishlistStore.trim(store.newText)
         Task {
-            if await store.addNewText() { linesAdded += 1 }
+            if await store.addNewText() {
+                linesAdded += 1
+                VoiceOver.announce("\(text) added")
+            }
             isAdding = false
             isFieldFocused = true
         }
@@ -247,6 +268,7 @@ private struct WishlistRow: View {
                     Text(name)
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
+                        .accessibilityLabel("Added by \(name)")
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,8 +282,9 @@ private struct WishlistRow: View {
                     Image(systemName: "ellipsis")
                         .font(.sapphoBody)
                         .foregroundColor(.sapphoTextMuted)
-                        .frame(width: 44, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
+                        .padding(.vertical, -4)
                 }
                 .accessibilityLabel("Options for \(item.text)")
             }

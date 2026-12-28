@@ -25,7 +25,8 @@ struct EditChaptersSheet: View {
                                 Text("\(chapter.chapterNumber)")
                                     .font(.sapphoCaption)
                                     .foregroundColor(.sapphoTextMuted)
-                                    .frame(width: 30, alignment: .trailing)
+                                    .frame(minWidth: 30, alignment: .trailing)
+                                    .accessibilityHidden(true)
 
                                 TextField(
                                     "Chapter \(chapter.chapterNumber)",
@@ -36,7 +37,8 @@ struct EditChaptersSheet: View {
                                 )
                                 .font(.sapphoBody)
                                 .foregroundColor(.sapphoTextHigh)
-                                .padding(10)
+                                .accessibilityLabel("Title of chapter \(chapter.chapterNumber)")
+                                .fieldPadding(10)
                                 .background(Color.sapphoSurface)
                                 .cornerRadius(8)
                             }
@@ -67,6 +69,7 @@ struct EditChaptersSheet: View {
                         }
                     }
                     .foregroundColor(.sapphoPrimary)
+                    .accessibilityLabel(isSaving ? "Saving" : "Save")
                     .disabled(isSaving || editedTitles.isEmpty)
                 }
             }

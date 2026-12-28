@@ -31,10 +31,11 @@ struct ReadingListView: View {
             } else {
                 VStack(spacing: 0) {
                     // Sort picker
-                    HStack {
+                    AdaptiveStack {
                         Text("Sort by")
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
 
                         Picker("Sort", selection: $sortOption) {
                             ForEach(sortOptions, id: \.0) { option in
@@ -43,19 +44,25 @@ struct ReadingListView: View {
                         }
                         .pickerStyle(.menu)
                         .tint(.sapphoPrimary)
+                        .accessibilityLabel("Sort by")
 
-                        Spacer()
+                        UsualSizeOnly { Spacer() }
 
                         if sortOption == "custom" {
-                            Button(editMode == .active ? "Done" : "Reorder") {
+                            Button {
                                 withAnimation {
                                     editMode = editMode == .active ? .inactive : .active
                                 }
+                            } label: {
+                                Text(editMode == .active ? "Done" : "Reorder")
+                                    .font(.sapphoSubheadline)
+                                    .growTapArea(8, 13)
                             }
-                            .font(.sapphoSubheadline)
+                            .trimTapArea(8, 13)
                             .foregroundColor(.sapphoPrimary)
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
 
@@ -73,6 +80,16 @@ struct ReadingListView: View {
                                     Task { await removeBook(audiobook) }
                                 } label: {
                                     Label("Remove", systemImage: "trash")
+                                }
+                            }
+                            .accessibilityActions {
+                                if sortOption == "custom" {
+                                    if index > 0 {
+                                        Button("Move up") { move(audiobook, from: index, by: -1) }
+                                    }
+                                    if index < books.count - 1 {
+                                        Button("Move down") { move(audiobook, from: index, by: 1) }
+                                    }
                                 }
                             }
                         }
@@ -115,6 +132,13 @@ struct ReadingListView: View {
         isLoading = false
     }
 
+    /// Dragging, for people who cannot drag.
+    private func move(_ audiobook: Audiobook, from index: Int, by step: Int) {
+        // onMove counts the place before the row is taken out.
+        moveBooks(from: IndexSet(integer: index), to: step > 0 ? index + 2 : index - 1)
+        VoiceOver.announce("\(audiobook.title), now number \(index + step + 1)")
+    }
+
     private func moveBooks(from source: IndexSet, to destination: Int) {
         books.move(fromOffsets: source, toOffset: destination)
 
@@ -139,6 +163,7 @@ struct ReadingListView: View {
 
         do {
             try await api?.removeFavorite(audiobookId: audiobook.id)
+            VoiceOver.announce("Removed from reading list")
         } catch {
             print("Failed to remove: \(error)")
             await loadData()
@@ -160,12 +185,12 @@ struct ReadingListRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             // Position number
             Text("\(position)")
                 .font(.sapphoSubheadlineRounded)
                 .foregroundColor(.sapphoPrimary)
-                .frame(width: 28)
+                .frame(minWidth: 28)
 
             // Cover
             CoverImage(audiobookId: audiobook.id)
@@ -175,23 +200,23 @@ struct ReadingListRow: View {
 
             // Info
             VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 6) {
+                AdaptiveStack(spacing: 6) {
                     Text(audiobook.title)
                         .font(.sapphoSubheadline)
                         .foregroundColor(.sapphoTextHigh)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                     audiobook.sourceTag(style: .inline)
                         .layoutPriority(-1)
                 }
 
-                HStack(spacing: 8) {
+                AdaptiveStack(spacing: 8) {
                     if let author = audiobook.author {
                         Text(author)
-                            .lineLimit(1)
+                            .adaptiveLineLimit(1)
                     }
 
                     if let duration = audiobook.duration {
-                        Text("·")
+                        UsualSizeOnly { Text("·") }
                         Text(formatDuration(duration))
                     }
                 }
@@ -206,9 +231,11 @@ struct ReadingListRow: View {
                 }
             }
 
-            Spacer()
+            UsualSizeOnly { Spacer() }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 4)
+        .spoken(as: SpokenText.book(audiobook, details: [.duration], leading: "Number \(position)", inReadingList: true))
     }
 
 }

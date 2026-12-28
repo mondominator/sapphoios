@@ -20,6 +20,10 @@ struct PlayerView: View {
     @State private var seekPosition: TimeInterval = 0
     @State private var gradientPhase: CGFloat = 0
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @AccessibilityFocusState private var isTitleFocused: Bool
+
     var body: some View {
         if let audiobook = audioPlayer.currentAudiobook {
             ZStack {
@@ -44,7 +48,6 @@ struct PlayerView: View {
                                 .contentShape(Rectangle())
                         }
                         .accessibilityLabel("Minimize player")
-                        .accessibilityHint("Double tap to minimize to mini player")
 
                         Spacer()
 
@@ -63,343 +66,16 @@ struct PlayerView: View {
                         AirPlayButton()
                             .frame(width: 44, height: 44)
                             .accessibilityLabel("AirPlay")
-                            .accessibilityHint("Double tap to choose audio output device")
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 8)
                 }
 
-                Spacer()
-
-                VStack(spacing: 28) {
-                        // Cover
-                        CoverImage(audiobookId: audiobook.id, cornerRadius: 12)
-                            .frame(width: 280, height: 280)
-                            .shadow(color: .black.opacity(0.3), radius: 30, x: 0, y: 15)
-
-                        // Title and Author
-                        VStack(spacing: 6) {
-                            Text(audiobook.title)
-                                .font(.sapphoHeadline)
-                                .foregroundColor(.sapphoTextHigh)
-                                .multilineTextAlignment(.center)
-                                .lineLimit(2)
-
-                            Text(audiobook.author ?? "Unknown Author")
-                                .font(.sapphoBody)
-                                .foregroundColor(.sapphoTextMuted)
-
-                            // Series info
-                            if let series = audiobook.series {
-                                HStack(spacing: 4) {
-                                    Text(series)
-                                    if let pos = audiobook.seriesPosition {
-                                        Text("#\(formatSeriesPosition(pos))")
-                                    }
-                                }
-                                .font(.sapphoCaption)
-                                .foregroundColor(.sapphoTextMuted.opacity(0.8))
-                            }
-
-                            // Current chapter
-                            if let chapter = audioPlayer.currentChapter {
-                                Text(chapter.title ?? "Chapter \(chapter.id)")
-                                    .font(.sapphoCaption)
-                                    .foregroundColor(.sapphoPrimary)
-                                    .lineLimit(1)
-                                    .padding(.top, 2)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-
-                        PlaybackErrorBanner()
-                            .padding(.horizontal, 20)
-
-                        // Progress Slider
-                        VStack(spacing: 8) {
-                            if showChapterProgress, let chapter = audioPlayer.currentChapter {
-                                // Chapter-scoped progress
-                                let chapterStart = chapter.startTime
-                                let chapterDuration = max(chapter.duration ?? (audioPlayer.duration - chapterStart), 1)
-                                let chapterPosition = max(0, audioPlayer.position - chapterStart)
-                                let progressPercent = isSeeking
-                                    ? seekPosition / chapterDuration
-                                    : min(1, chapterPosition / chapterDuration)
-
-                                PlayerProgressBar(
-                                    progressPercent: progressPercent,
-                                    isPlaying: audioPlayer.isPlaying,
-                                    gradientPhase: gradientPhase
-                                ) { percent in
-                                    isSeeking = true
-                                    seekPosition = percent * chapterDuration
-                                } onSeekEnd: { percent in
-                                    let target = chapterStart + percent * chapterDuration
-                                    Task { await audioPlayer.seek(to: target) }
-                                    isSeeking = false
-                                }
-                                .accessibilityLabel("Chapter position")
-                                .accessibilityValue("\(formatTime(chapterPosition)) of \(formatTime(chapterDuration))")
-
-                                HStack {
-                                    Text(formatTime(chapterPosition))
-                                        .accessibilityHidden(true)
-                                    Spacer()
-                                    Text("-" + formatTime(max(0, chapterDuration - chapterPosition)))
-                                        .accessibilityHidden(true)
-                                }
-                                .font(.sapphoSmall)
-                                .foregroundColor(.sapphoTextMuted)
-                            } else {
-                                // Full book progress
-                                let progressPercent = isSeeking
-                                    ? (audioPlayer.duration > 0 ? seekPosition / audioPlayer.duration : 0)
-                                    : (audioPlayer.duration > 0 ? audioPlayer.position / audioPlayer.duration : 0)
-
-                                PlayerProgressBar(
-                                    progressPercent: progressPercent,
-                                    isPlaying: audioPlayer.isPlaying,
-                                    gradientPhase: gradientPhase
-                                ) { percent in
-                                    isSeeking = true
-                                    seekPosition = percent * max(audioPlayer.duration, 1)
-                                } onSeekEnd: { percent in
-                                    let target = percent * max(audioPlayer.duration, 1)
-                                    Task { await audioPlayer.seek(to: target) }
-                                    isSeeking = false
-                                }
-                                .accessibilityLabel("Playback position")
-                                .accessibilityValue("\(formatTime(audioPlayer.position)) of \(formatTime(audioPlayer.duration))")
-
-                                HStack {
-                                    Text(formatTime(audioPlayer.position))
-                                        .accessibilityHidden(true)
-                                    Spacer()
-                                    Text("-" + formatTime(audioPlayer.duration - audioPlayer.position))
-                                        .accessibilityHidden(true)
-                                }
-                                .font(.sapphoSmall)
-                                .foregroundColor(.sapphoTextMuted)
-                            }
-                        }
-                        .padding(.horizontal, 20)
-                        .onAppear {
-                            withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
-                                gradientPhase = 1.0
-                            }
-                        }
-
-                        // Playback Controls
-                        HStack(spacing: 0) {
-                            Spacer()
-
-                            // Previous chapter
-                            Button {
-                                jumpToPreviousChapter()
-                            } label: {
-                                Image(systemName: "backward.end.fill")
-                                    .font(.sapphoIconMedium)
-                                    .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
-                            }
-                            .disabled(!hasChapters)
-                            .frame(width: 48, height: 48)
-                            .accessibilityLabel("Previous chapter")
-                            .accessibilityHint(hasChapters ? "Double tap to go to previous chapter" : "No chapters available")
-
-                            Spacer()
-
-                            // Skip backward (uses the user's configured interval,
-                            // matching the lock-screen remote commands)
-                            Button {
-                                audioPlayer.skipBackward(seconds: TimeInterval(skipBackwardSeconds))
-                            } label: {
-                                Image(systemName: skipBackwardIcon)
-                                    .font(.sapphoIconLarge)
-                                    .foregroundColor(.sapphoTextHigh)
-                            }
-                            .frame(width: 52)
-                            .accessibilityLabel("Skip back \(skipBackwardSeconds) seconds")
-
-                            Spacer()
-
-                            // Play/Pause
-                            Button {
-                                audioPlayer.togglePlayPause()
-                            } label: {
-                                ZStack {
-                                    Circle()
-                                        .fill(audioPlayer.isPlaying
-                                            ? Color.sapphoPlayingGreen
-                                            : Color.sapphoPrimaryLight)
-                                        .frame(width: 72, height: 72)
-                                    Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
-                                        .font(.sapphoPlayerPlayButton)
-                                        .foregroundColor(.white)
-                                }
-                                .scaleEffect(audioPlayer.isPlaying && isPulsing ? 1.08 : 1.0)
-                                .opacity(audioPlayer.isPlaying && isPulsing ? 0.85 : 1.0)
-                            }
-                            .onChange(of: audioPlayer.isPlaying) { _, playing in
-                                if playing {
-                                    withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
-                                        isPulsing = true
-                                    }
-                                } else {
-                                    withAnimation(.easeInOut(duration: 0.3)) {
-                                        isPulsing = false
-                                    }
-                                }
-                            }
-                            .onAppear {
-                                if audioPlayer.isPlaying {
-                                    withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
-                                        isPulsing = true
-                                    }
-                                }
-                            }
-                            .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
-                            .accessibilityHint(audioPlayer.isPlaying ? "Double tap to pause playback" : "Double tap to resume playback")
-
-                            Spacer()
-
-                            // Skip forward (uses the user's configured interval,
-                            // matching the lock-screen remote commands)
-                            Button {
-                                audioPlayer.skipForward(seconds: TimeInterval(skipForwardSeconds))
-                            } label: {
-                                Image(systemName: skipForwardIcon)
-                                    .font(.sapphoIconLarge)
-                                    .foregroundColor(.sapphoTextHigh)
-                            }
-                            .frame(width: 52)
-                            .accessibilityLabel("Skip forward \(skipForwardSeconds) seconds")
-
-                            Spacer()
-
-                            // Next chapter
-                            Button {
-                                jumpToNextChapter()
-                            } label: {
-                                Image(systemName: "forward.end.fill")
-                                    .font(.sapphoIconMedium)
-                                    .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
-                            }
-                            .disabled(!hasChapters)
-                            .frame(width: 48, height: 48)
-                            .accessibilityLabel("Next chapter")
-                            .accessibilityHint(hasChapters ? "Double tap to go to next chapter" : "No chapters available")
-
-                            Spacer()
-                        }
-
-                        // Secondary Controls (matches Android: Chapters | Speed | Sleep)
-                        HStack(spacing: 0) {
-                            // Chapters (always visible, disabled if no chapters)
-                            Button {
-                                showChapters = true
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Image(systemName: "list.bullet")
-                                        .font(.sapphoIconSmall)
-                                        .foregroundColor(hasChapters ? .sapphoPrimary : Color.sapphoDisabled)
-                                    Text("Chapters")
-                                        .font(.sapphoSmall)
-                                        .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(!hasChapters)
-                            .accessibilityLabel("Chapters")
-                            .accessibilityValue(audioPlayer.currentChapter?.title ?? "No chapter selected")
-                            .accessibilityHint(hasChapters ? "Double tap to browse chapters" : "No chapters available")
-
-                            // Speed
-                            Button {
-                                showSpeedPicker = true
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Image(systemName: "speedometer")
-                                        .font(.sapphoIconSmall)
-                                        .foregroundColor(.sapphoSecondary)
-                                    Text(String(format: "%.2gx", audioPlayer.playbackSpeed))
-                                        .font(.sapphoSmall)
-                                        .foregroundColor(.sapphoTextHigh)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Playback speed")
-                            .accessibilityValue(String(format: "%.2g times", audioPlayer.playbackSpeed))
-                            .accessibilityHint("Double tap to change playback speed")
-
-                            // Sleep Timer
-                            Button {
-                                showSleepTimer = true
-                            } label: {
-                                VStack(spacing: 6) {
-                                    if audioPlayer.sleepAtEndOfChapter {
-                                        Image(systemName: "moon.zzz.fill")
-                                            .font(.sapphoIconSmall)
-                                            .foregroundColor(.sapphoWarning)
-                                        Text("Chapter")
-                                            .font(.sapphoSmall)
-                                            .foregroundColor(.sapphoWarning)
-                                    } else if let remaining = audioPlayer.sleepTimerRemaining, remaining > 0 {
-                                        Image(systemName: "moon.zzz.fill")
-                                            .font(.sapphoIconSmall)
-                                            .foregroundColor(.sapphoWarning)
-                                        Text(formatTime(remaining))
-                                            .font(.sapphoSmall)
-                                            .foregroundColor(.sapphoWarning)
-                                    } else {
-                                        Image(systemName: "moon.zzz")
-                                            .font(.sapphoIconSmall)
-                                            .foregroundColor(.sapphoWarning)
-                                        Text("Off")
-                                            .font(.sapphoSmall)
-                                            .foregroundColor(.sapphoTextHigh)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Sleep timer")
-                            .accessibilityValue(audioPlayer.sleepTimerRemaining != nil ? "\(formatTime(audioPlayer.sleepTimerRemaining!)) remaining" : "Off")
-                            .accessibilityHint("Double tap to set sleep timer")
-
-                            // History
-                            Button {
-                                showHistory = true
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Image(systemName: "clock.arrow.circlepath")
-                                        .font(.sapphoIconSmall)
-                                        .foregroundColor(.sapphoTeal)
-                                    Text("History")
-                                        .font(.sapphoSmall)
-                                        .foregroundColor(.sapphoTeal)
-                                }
-                                .frame(maxWidth: .infinity, alignment: .center)
-                                .contentShape(Rectangle())
-                                .padding(.vertical, 12)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Listening history")
-                            .accessibilityHint("Double tap to view listening history")
-                        }
-                        .padding(.top, 8)
-
-                    }
-                    .padding(.vertical, 16)
-
-                Spacer()
+                // In the middle, or scrolling where larger text does not fit.
+                ScrollIfNeeded {
+                    content(audiobook)
+                        .frame(maxHeight: .infinity)
+                }
             }
             .offset(y: dragOffset)
             .gesture(
@@ -421,11 +97,22 @@ struct PlayerView: View {
                     }
             )
             } // end ZStack
+            // Not a sheet, but it behaves as one for VoiceOver.
+            .accessibilityElement(children: .contain)
+            .accessibilityAddTraits(.isModal)
+            .accessibilityAction(.escape) { showFullPlayer = false }
+            .onChange(of: showFullPlayer, initial: true) { _, isOpen in
+                guard isOpen else { return }
+                Task {
+                    try? await Task.sleep(for: .milliseconds(400))
+                    isTitleFocused = true
+                }
+            }
             .sheet(isPresented: $showSpeedPicker) {
                 SpeedPickerSheet(currentSpeed: audioPlayer.playbackSpeed) { speed in
                     audioPlayer.setPlaybackSpeed(speed)
                 }
-                .presentationDetents([.height(400)])
+                .adaptiveDetent(.height(400))
             }
             .sheet(isPresented: $showSleepTimer) {
                 SleepTimerSheet(
@@ -442,7 +129,7 @@ struct PlayerView: View {
                         audioPlayer.cancelSleepTimer()
                     }
                 )
-                .presentationDetents([.height(450)])
+                .adaptiveDetent(.height(450))
             }
             .sheet(isPresented: $showChapters) {
                 ChaptersSheet(
@@ -467,6 +154,382 @@ struct PlayerView: View {
                 title: "Nothing Playing",
                 message: "Select an audiobook to start listening"
             )
+        }
+    }
+
+    /// The cover makes room for the controls when the text is very large.
+    private var coverSide: CGFloat { typeSize.isAccessibilitySize ? 160 : 280 }
+
+    // MARK: - Cover, Texts and Controls
+
+    private func content(_ audiobook: Audiobook) -> some View {
+        VStack(spacing: 28) {
+            // Cover
+            CoverImage(audiobookId: audiobook.id, cornerRadius: 12)
+                .frame(width: coverSide, height: coverSide)
+                .shadow(color: .black.opacity(0.3), radius: 30, x: 0, y: 15)
+
+            // Title and Author
+            VStack(spacing: 6) {
+                Text(audiobook.title)
+                    .font(.sapphoHeadline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($isTitleFocused)
+                    .foregroundColor(.sapphoTextHigh)
+                    .multilineTextAlignment(.center)
+                    .adaptiveLineLimit(2)
+
+                Text(audiobook.author ?? "Unknown Author")
+                    .font(.sapphoBody)
+                    .foregroundColor(.sapphoTextMuted)
+                    .multilineTextAlignment(.center)
+
+                // Series info
+                if let series = audiobook.series {
+                    AdaptiveStack(verticalAlignment: .center, spacing: 4) {
+                        Text(series)
+                            .multilineTextAlignment(.center)
+                        if let pos = audiobook.seriesPosition {
+                            Text("#\(formatSeriesPosition(pos))")
+                        }
+                    }
+                    .spoken(as: SpokenText.join([
+                        "Series: \(series)",
+                        audiobook.seriesPosition.map { "Book \(SpokenText.seriesNumber($0))" },
+                    ]))
+                    .font(.sapphoCaption)
+                    .foregroundColor(Color.sapphoTextMuted.faint(0.8))
+                }
+
+                // Current chapter
+                if let chapter = audioPlayer.currentChapter {
+                    Text(chapter.title ?? "Chapter \(chapter.id)")
+                        .font(.sapphoCaption)
+                        .foregroundColor(.sapphoPrimary)
+                        .multilineTextAlignment(.center)
+                        .adaptiveLineLimit(1)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(.horizontal, 20)
+
+            PlaybackErrorBanner()
+                .padding(.horizontal, 20)
+
+            // Progress Slider
+            VStack(spacing: 8) {
+                if showChapterProgress, let chapter = audioPlayer.currentChapter {
+                    // Chapter-scoped progress
+                    let chapterStart = chapter.startTime
+                    let chapterDuration = max(chapter.duration ?? (audioPlayer.duration - chapterStart), 1)
+                    let chapterPosition = max(0, audioPlayer.position - chapterStart)
+                    let progressPercent = isSeeking
+                        ? seekPosition / chapterDuration
+                        : min(1, chapterPosition / chapterDuration)
+
+                    PlayerProgressBar(
+                        progressPercent: progressPercent,
+                        isPlaying: audioPlayer.isPlaying,
+                        gradientPhase: gradientPhase
+                    ) { percent in
+                        isSeeking = true
+                        seekPosition = percent * chapterDuration
+                    } onSeekEnd: { percent in
+                        let target = chapterStart + percent * chapterDuration
+                        Task { await audioPlayer.seek(to: target) }
+                        isSeeking = false
+                    }
+                    .playbackPositionAccessibility(
+                        label: "Chapter position",
+                        position: chapterPosition,
+                        duration: chapterDuration
+                    ) { target in
+                        Task { await audioPlayer.seek(to: chapterStart + target) }
+                    }
+
+                    HStack {
+                        Text(formatTime(chapterPosition))
+                            .accessibilityHidden(true)
+                        Spacer()
+                        Text("-" + formatTime(max(0, chapterDuration - chapterPosition)))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.sapphoSmall)
+                    .foregroundColor(.sapphoTextMuted)
+                } else {
+                    // Full book progress
+                    let progressPercent = isSeeking
+                        ? (audioPlayer.duration > 0 ? seekPosition / audioPlayer.duration : 0)
+                        : (audioPlayer.duration > 0 ? audioPlayer.position / audioPlayer.duration : 0)
+
+                    PlayerProgressBar(
+                        progressPercent: progressPercent,
+                        isPlaying: audioPlayer.isPlaying,
+                        gradientPhase: gradientPhase
+                    ) { percent in
+                        isSeeking = true
+                        seekPosition = percent * max(audioPlayer.duration, 1)
+                    } onSeekEnd: { percent in
+                        let target = percent * max(audioPlayer.duration, 1)
+                        Task { await audioPlayer.seek(to: target) }
+                        isSeeking = false
+                    }
+                    .playbackPositionAccessibility(
+                        label: "Playback position",
+                        position: audioPlayer.position,
+                        duration: audioPlayer.duration
+                    ) { target in
+                        Task { await audioPlayer.seek(to: target) }
+                    }
+
+                    HStack {
+                        Text(formatTime(audioPlayer.position))
+                            .accessibilityHidden(true)
+                        Spacer()
+                        Text("-" + formatTime(audioPlayer.duration - audioPlayer.position))
+                            .accessibilityHidden(true)
+                    }
+                    .font(.sapphoSmall)
+                    .foregroundColor(.sapphoTextMuted)
+                }
+            }
+            .padding(.horizontal, 20)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+                    gradientPhase = 1.0
+                }
+            }
+
+            // Playback Controls
+            HStack(spacing: 0) {
+                Spacer()
+
+                // Previous chapter
+                Button {
+                    jumpToPreviousChapter()
+                } label: {
+                    Image(systemName: "backward.end.fill")
+                        .font(.sapphoIconMedium)
+                        .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!hasChapters)
+                .frame(width: 48, height: 48)
+                .accessibilityLabel("Previous chapter")
+                .accessibilityHint(hasChapters ? "" : "No chapters available")
+
+                Spacer()
+
+                // Skip backward (uses the user's configured interval,
+                // matching the lock-screen remote commands)
+                Button {
+                    audioPlayer.skipBackward(seconds: TimeInterval(skipBackwardSeconds))
+                } label: {
+                    Image(systemName: skipBackwardIcon)
+                        .font(.sapphoIconLarge)
+                        .foregroundColor(.sapphoTextHigh)
+                        .frame(width: 52, height: 52)
+                        .contentShape(Rectangle())
+                }
+                .frame(width: 52)
+                .accessibilityLabel("Skip back \(skipBackwardSeconds) seconds")
+
+                Spacer()
+
+                // Play/Pause
+                Button {
+                    audioPlayer.togglePlayPause()
+                } label: {
+                    ZStack {
+                        Circle()
+                            .fill(audioPlayer.isPlaying
+                                ? Color.sapphoPauseFill
+                                : Color.sapphoPlayFill)
+                            .frame(width: 72, height: 72)
+                        Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.sapphoPlayerPlayButton)
+                            .foregroundColor(.white)
+                    }
+                    .scaleEffect(audioPlayer.isPlaying && isPulsing ? 1.08 : 1.0)
+                    .opacity(audioPlayer.isPlaying && isPulsing ? 0.85 : 1.0)
+                }
+                .onChange(of: audioPlayer.isPlaying) { _, playing in
+                    if playing {
+                        startPulsing()
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.3)) {
+                            isPulsing = false
+                        }
+                    }
+                }
+                .onAppear {
+                    if audioPlayer.isPlaying { startPulsing() }
+                }
+                .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+                .accessibilityValue(audioPlayer.isPlaying ? "Playing" : "Paused")
+                .accessibilityAddTraits(audioPlayer.isPlaying ? [] : .startsMediaSession)
+
+                Spacer()
+
+                // Skip forward (uses the user's configured interval,
+                // matching the lock-screen remote commands)
+                Button {
+                    audioPlayer.skipForward(seconds: TimeInterval(skipForwardSeconds))
+                } label: {
+                    Image(systemName: skipForwardIcon)
+                        .font(.sapphoIconLarge)
+                        .foregroundColor(.sapphoTextHigh)
+                        .frame(width: 52, height: 52)
+                        .contentShape(Rectangle())
+                }
+                .frame(width: 52)
+                .accessibilityLabel("Skip forward \(skipForwardSeconds) seconds")
+
+                Spacer()
+
+                // Next chapter
+                Button {
+                    jumpToNextChapter()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.sapphoIconMedium)
+                        .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
+                        .frame(width: 48, height: 48)
+                        .contentShape(Rectangle())
+                }
+                .disabled(!hasChapters)
+                .frame(width: 48, height: 48)
+                .accessibilityLabel("Next chapter")
+                .accessibilityHint(hasChapters ? "" : "No chapters available")
+
+                Spacer()
+            }
+
+            // Secondary Controls (matches Android: Chapters | Speed | Sleep)
+            secondaryLayout {
+                // Chapters (always visible, disabled if no chapters)
+                Button {
+                    showChapters = true
+                } label: {
+                    AdaptiveControlLabel {
+                        Image(systemName: "list.bullet")
+                            .font(.sapphoIconSmall)
+                            .foregroundColor(hasChapters ? .sapphoPrimary : Color.sapphoDisabled)
+                        Text("Chapters")
+                            .font(.sapphoSmall)
+                            .foregroundColor(hasChapters ? .sapphoTextHigh : Color.sapphoDisabled)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(!hasChapters)
+                .accessibilityLabel("Chapters")
+                .accessibilityValue(audioPlayer.currentChapter?.title ?? "No chapter selected")
+                .accessibilityHint(hasChapters ? "" : "No chapters available")
+
+                // Speed
+                Button {
+                    showSpeedPicker = true
+                } label: {
+                    AdaptiveControlLabel {
+                        Image(systemName: "speedometer")
+                            .font(.sapphoIconSmall)
+                            .foregroundColor(.sapphoSecondary)
+                        Text(String(format: "%.2gx", audioPlayer.playbackSpeed))
+                            .font(.sapphoSmall)
+                            .foregroundColor(.sapphoTextHigh)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Playback speed")
+                .accessibilityValue(SpokenText.speed(audioPlayer.playbackSpeed))
+                .accessibilityAdjustableAction { direction in
+                    if let speed = PlaybackSpeeds.next(after: audioPlayer.playbackSpeed, faster: direction == .increment) {
+                        audioPlayer.setPlaybackSpeed(speed)
+                    }
+                }
+
+                // Sleep Timer
+                Button {
+                    showSleepTimer = true
+                } label: {
+                    AdaptiveControlLabel {
+                        if audioPlayer.sleepAtEndOfChapter {
+                            Image(systemName: "moon.zzz.fill")
+                                .font(.sapphoIconSmall)
+                                .foregroundColor(.sapphoWarning)
+                            Text("Chapter")
+                                .font(.sapphoSmall)
+                                .foregroundColor(.sapphoWarning)
+                        } else if let remaining = audioPlayer.sleepTimerRemaining, remaining > 0 {
+                            Image(systemName: "moon.zzz.fill")
+                                .font(.sapphoIconSmall)
+                                .foregroundColor(.sapphoWarning)
+                            Text(formatTime(remaining))
+                                .font(.sapphoSmall)
+                                .foregroundColor(.sapphoWarning)
+                        } else {
+                            Image(systemName: "moon.zzz")
+                                .font(.sapphoIconSmall)
+                                .foregroundColor(.sapphoWarning)
+                            Text("Off")
+                                .font(.sapphoSmall)
+                                .foregroundColor(.sapphoTextHigh)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Sleep timer")
+                .accessibilityValue(SpokenText.sleepTimer(
+                    remaining: audioPlayer.sleepTimerRemaining,
+                    atEndOfChapter: audioPlayer.sleepAtEndOfChapter
+                ))
+
+                // History
+                Button {
+                    showHistory = true
+                } label: {
+                    AdaptiveControlLabel {
+                        Image(systemName: "clock.arrow.circlepath")
+                            .font(.sapphoIconSmall)
+                            .foregroundColor(.sapphoTeal)
+                        Text("History")
+                            .font(.sapphoSmall)
+                            .foregroundColor(.sapphoTeal)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Listening history")
+            }
+            .padding(.top, 8)
+        }
+        .padding(.vertical, 16)
+    }
+
+    /// Four next to each other, or one below the other for very large text.
+    private var secondaryLayout: AnyLayout {
+        typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(spacing: 0))
+            : AnyLayout(HStackLayout(spacing: 0))
+    }
+
+    private func startPulsing() {
+        guard !reduceMotion else { return }
+        withAnimation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true)) {
+            isPulsing = true
         }
     }
 
@@ -532,9 +595,8 @@ struct SpeedPickerSheet: View {
     let currentSpeed: Float
     let onSelect: (Float) -> Void
 
-    private let presetSpeeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
-
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var speed: Float
 
@@ -553,15 +615,23 @@ struct SpeedPickerSheet: View {
     }
 
     var body: some View {
+        ScrollIfNeeded { content }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(Color.sapphoBackground)
+    }
+
+    private var content: some View {
         VStack(spacing: 20) {
             // Handle
             Capsule()
                 .fill(Color.sapphoTextMuted.opacity(0.4))
                 .frame(width: 36, height: 5)
                 .padding(.top, 10)
+                .accessibilityHidden(true)
 
             Text("Playback Speed")
                 .font(.sapphoHeadline)
+                .accessibilityAddTraits(.isHeader)
                 .foregroundColor(.sapphoTextHigh)
 
             // Current speed display
@@ -569,10 +639,11 @@ struct SpeedPickerSheet: View {
                 .font(.sapphoPlayerSpeed)
                 .foregroundColor(.sapphoTextHigh)
                 .contentTransition(.numericText())
+                .accessibilityLabel("Current speed: \(SpokenText.speed(speed))")
 
             // Preset speed buttons
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 8) {
-                ForEach(presetSpeeds, id: \.self) { preset in
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: typeSize.isAccessibilitySize ? 2 : 5), spacing: 8) {
+                ForEach(PlaybackSpeeds.presets, id: \.self) { preset in
                     Button {
                         speed = preset
                         onSelect(preset)
@@ -584,9 +655,13 @@ struct SpeedPickerSheet: View {
                             .padding(.vertical, 10)
                             .background(
                                 RoundedRectangle(cornerRadius: 8)
-                                    .fill(abs(speed - preset) < 0.01 ? Color.sapphoPrimary : Color.sapphoSurfaceElevated)
+                                    .fill(abs(speed - preset) < 0.01 ? Color.sapphoPrimaryFill : Color.sapphoSurfaceElevated)
                             )
+                            .growTapArea(4, 4)
                     }
+                    .trimTapArea(4, 4)
+                    .accessibilityLabel(SpokenText.speed(preset))
+                    .accessibilityAddTraits(abs(speed - preset) < 0.01 ? .isSelected : [])
                 }
             }
             .padding(.horizontal, 16)
@@ -605,6 +680,8 @@ struct SpeedPickerSheet: View {
                     }
                 }
                 .tint(.sapphoPrimary)
+                .accessibilityLabel("Speed")
+                .accessibilityValue(SpokenText.speed(speed))
                 .padding(.horizontal, 16)
                 .onChange(of: speed) { _, newSpeed in
                     onSelect(newSpeed)
@@ -618,11 +695,11 @@ struct SpeedPickerSheet: View {
                 .font(.sapphoSmall)
                 .foregroundColor(.sapphoTextMuted)
                 .padding(.horizontal, 16)
+                .accessibilityHidden(true)
             }
 
             Spacer()
         }
-        .background(Color.sapphoBackground)
     }
 }
 
@@ -636,6 +713,7 @@ struct SleepTimerSheet: View {
     let onCancel: () -> Void
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var customMinutes: String = ""
     @FocusState private var customFieldFocused: Bool
@@ -643,149 +721,181 @@ struct SleepTimerSheet: View {
     private let options = [5, 10, 15, 30, 45, 60, 90, 120]
 
     var body: some View {
-        VStack(spacing: 20) {
-            // Handle
-            Capsule()
-                .fill(Color.sapphoTextMuted.opacity(0.4))
-                .frame(width: 36, height: 5)
-                .padding(.top, 10)
-
-            Text("Sleep Timer")
-                .font(.sapphoHeadline)
-                .foregroundColor(.sapphoTextHigh)
-
-            if let remaining = currentRemaining, remaining > 0 {
-                // Active timer display
-                VStack(spacing: 8) {
-                    Text(formatTime(remaining))
-                        .font(.sapphoPlayerTimerDisplay)
-                        .foregroundColor(.sapphoWarning)
-                    Text("remaining")
-                        .font(.sapphoCaption)
-                        .foregroundColor(.sapphoTextMuted)
+        if typeSize.isAccessibilitySize {
+            // Everything scrolls: the texts above the choices are too tall.
+            ScrollView {
+                VStack(spacing: 20) {
+                    header
+                    choices
                 }
+            }
+            .background(Color.sapphoBackground)
+        } else {
+            VStack(spacing: 20) {
+                header
+                ScrollView { choices }
+            }
+            .background(Color.sapphoBackground)
+        }
+    }
 
+    @ViewBuilder
+    private var header: some View {
+        // Handle
+        Capsule()
+            .fill(Color.sapphoTextMuted.opacity(0.4))
+            .frame(width: 36, height: 5)
+            .padding(.top, 10)
+            .accessibilityHidden(true)
+
+        Text("Sleep Timer")
+            .font(.sapphoHeadline)
+            .accessibilityAddTraits(.isHeader)
+            .foregroundColor(.sapphoTextHigh)
+
+        if let remaining = currentRemaining, remaining > 0 {
+            // Active timer display
+            VStack(spacing: 8) {
+                Text(formatTime(remaining))
+                    .font(.sapphoPlayerTimerDisplay)
+                    .foregroundColor(.sapphoWarning)
+                Text("remaining")
+                    .font(.sapphoCaption)
+                    .foregroundColor(.sapphoTextMuted)
+            }
+            .spoken(as: SpokenText.sleepTimer(remaining: remaining, atEndOfChapter: false))
+
+            Button {
+                onCancel()
+                dismiss()
+            } label: {
+                Text("Cancel Timer")
+                    .font(.sapphoSubheadline)
+                    .fontWeight(.medium)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .adaptiveHeight(44)
+                    .background(Color.sapphoSurface)
+                    .cornerRadius(8)
+            }
+            .padding(.horizontal, 16)
+        } else if isEndOfChapter {
+            // End of chapter active
+            VStack(spacing: 8) {
+                Image(systemName: "moon.zzz.fill")
+                    .font(.sapphoIconHuge)
+                    .foregroundColor(.sapphoWarning)
+                Text("End of chapter")
+                    .font(.sapphoPlayerTimerLabel)
+                    .foregroundColor(.sapphoWarning)
+            }
+            .spoken(as: "Stops at the end of the chapter")
+
+            Button {
+                onCancel()
+                dismiss()
+            } label: {
+                Text("Cancel Timer")
+                    .font(.sapphoSubheadline)
+                    .fontWeight(.medium)
+                    .foregroundColor(.white)
+                    .frame(maxWidth: .infinity)
+                    .adaptiveHeight(44)
+                    .background(Color.sapphoSurface)
+                    .cornerRadius(8)
+            }
+            .padding(.horizontal, 16)
+        }
+    }
+
+    private var choices: some View {
+        VStack(spacing: 10) {
+            // End of chapter option
+            if hasChapters {
                 Button {
-                    onCancel()
+                    onEndOfChapter()
                     dismiss()
                 } label: {
-                    Text("Cancel Timer")
-                        .font(.sapphoSubheadline)
-                        .fontWeight(.medium)
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(Color.sapphoSurface)
-                        .cornerRadius(8)
+                    HStack {
+                        Image(systemName: "bookmark.fill")
+                            .foregroundColor(.sapphoWarning)
+                        Text("End of chapter")
+                            .foregroundColor(.sapphoTextHigh)
+                        Spacer()
+                        if isEndOfChapter {
+                            Image(systemName: "checkmark")
+                                .foregroundColor(.sapphoWarning)
+                        }
+                    }
+                    .font(.sapphoBody)
+                    .padding(.horizontal, 16)
+                    .adaptiveHeight(44)
+                    .background(isEndOfChapter ? Color.sapphoWarning.opacity(0.15) : Color.sapphoSurface)
+                    .cornerRadius(8)
                 }
-                .padding(.horizontal, 16)
-            } else if isEndOfChapter {
-                // End of chapter active
-                VStack(spacing: 8) {
-                    Image(systemName: "moon.zzz.fill")
-                        .font(.sapphoIconHuge)
-                        .foregroundColor(.sapphoWarning)
-                    Text("End of chapter")
-                        .font(.sapphoPlayerTimerLabel)
-                        .foregroundColor(.sapphoWarning)
-                }
-
-                Button {
-                    onCancel()
-                    dismiss()
-                } label: {
-                    Text("Cancel Timer")
-                        .font(.sapphoSubheadline)
-                        .fontWeight(.medium)
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(Color.sapphoSurface)
-                        .cornerRadius(8)
-                }
-                .padding(.horizontal, 16)
+                .accessibilityLabel("End of chapter")
+                .accessibilityAddTraits(isEndOfChapter ? .isSelected : [])
             }
 
-            ScrollView {
-                VStack(spacing: 10) {
-                    // End of chapter option
-                    if hasChapters {
-                        Button {
-                            onEndOfChapter()
-                            dismiss()
-                        } label: {
-                            HStack {
-                                Image(systemName: "bookmark.fill")
-                                    .foregroundColor(.sapphoWarning)
-                                Text("End of chapter")
-                                    .foregroundColor(.sapphoTextHigh)
-                                Spacer()
-                                if isEndOfChapter {
-                                    Image(systemName: "checkmark")
-                                        .foregroundColor(.sapphoWarning)
-                                }
-                            }
-                            .font(.sapphoBody)
-                            .padding(.horizontal, 16)
-                            .frame(height: 44)
-                            .background(isEndOfChapter ? Color.sapphoWarning.opacity(0.15) : Color.sapphoSurface)
-                            .cornerRadius(8)
-                        }
-                    }
-
-                    // Preset options
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72))], spacing: 10) {
-                        ForEach(options, id: \.self) { minutes in
-                            Button {
-                                onSet(minutes)
-                                dismiss()
-                            } label: {
-                                Text(minutes >= 60 ? "\(minutes / 60)h\(minutes % 60 > 0 ? " \(minutes % 60)m" : "")" : "\(minutes) min")
-                                    .font(.sapphoCaption)
-                                    .fontWeight(.medium)
-                                    .foregroundColor(.sapphoTextHigh)
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 40)
-                                    .background(Color.sapphoSurface)
-                                    .cornerRadius(8)
-                            }
-                        }
-                    }
-
-                    // Custom timer
-                    HStack(spacing: 10) {
-                        TextField("Custom", text: $customMinutes)
-                            .keyboardType(.numberPad)
-                            .font(.sapphoBody)
+            // Preset options
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: typeSize.isAccessibilitySize ? 140 : 72))], spacing: 10) {
+                ForEach(options, id: \.self) { minutes in
+                    Button {
+                        onSet(minutes)
+                        dismiss()
+                    } label: {
+                        Text(minutes >= 60 ? "\(minutes / 60)h\(minutes % 60 > 0 ? " \(minutes % 60)m" : "")" : "\(minutes) min")
+                            .font(.sapphoCaption)
+                            .fontWeight(.medium)
                             .foregroundColor(.sapphoTextHigh)
-                            .padding(.horizontal, 12)
-                            .frame(height: 40)
+                            .frame(maxWidth: .infinity)
+                            .adaptiveHeight(40)
                             .background(Color.sapphoSurface)
                             .cornerRadius(8)
-                            .focused($customFieldFocused)
-
-                        Button {
-                            if let mins = Int(customMinutes), mins > 0 {
-                                onSet(mins)
-                                dismiss()
-                            }
-                        } label: {
-                            Text("Set")
-                                .font(.sapphoBody)
-                                .fontWeight(.medium)
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 20)
-                                .frame(height: 40)
-                                .background(customMinutes.isEmpty ? Color.sapphoSurface : Color.sapphoPrimary)
-                                .cornerRadius(8)
-                        }
-                        .disabled(Int(customMinutes) == nil || Int(customMinutes)! <= 0)
+                            .growTapArea(4, 4)
                     }
+                    .trimTapArea(4, 4)
+                    .accessibilityLabel(SpokenText.duration(minutes * 60))
                 }
-                .padding(.horizontal, 16)
+            }
+
+            // Custom timer
+            HStack(spacing: 10) {
+                TextField("Custom", text: $customMinutes)
+                    .keyboardType(.numberPad)
+                    .font(.sapphoBody)
+                    .foregroundColor(.sapphoTextHigh)
+                    .padding(.horizontal, 12)
+                    .adaptiveHeight(40)
+                    .background(Color.sapphoSurface)
+                    .cornerRadius(8)
+                    .focused($customFieldFocused)
+                    .contentShape(Rectangle().inset(by: -2))
+                    .onTapGesture { customFieldFocused = true }
+                    .accessibilityLabel("Custom time in minutes")
+
+                Button {
+                    if let mins = Int(customMinutes), mins > 0 {
+                        onSet(mins)
+                        dismiss()
+                    }
+                } label: {
+                    Text("Set")
+                        .font(.sapphoBody)
+                        .fontWeight(.medium)
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 20)
+                        .adaptiveHeight(40)
+                        .background(customMinutes.isEmpty ? Color.sapphoSurface : Color.sapphoPrimaryFill)
+                        .cornerRadius(8)
+                        .growTapArea(0, 2)
+                }
+                .trimTapArea(0, 2)
+                .accessibilityLabel("Set sleep timer")
+                .disabled(Int(customMinutes) == nil || Int(customMinutes)! <= 0)
             }
         }
-        .background(Color.sapphoBackground)
+        .padding(.horizontal, 16)
     }
 }
 
@@ -814,7 +924,7 @@ struct ChaptersSheet: View {
                             Text(chapter.title ?? "Chapter \(chapter.id)")
                                 .font(.sapphoBody)
                                 .foregroundColor(isCurrent ? .sapphoPrimary : .sapphoTextHigh)
-                                .lineLimit(2)
+                                .adaptiveLineLimit(2)
 
                             Spacer()
 
@@ -831,9 +941,13 @@ struct ChaptersSheet: View {
                             : Color.sapphoSurface
                     )
                     .id(chapter.id)
-                    .accessibilityLabel("\(chapter.title ?? "Chapter \(chapter.id)")\(chapter.duration != nil ? ", \(formatDuration(Int(chapter.duration!)))" : "")")
-                    .accessibilityValue(isCurrent ? "Currently playing" : "")
-                    .accessibilityHint("Double tap to play this chapter")
+                    .accessibilityLabel(SpokenText.chapter(
+                        title: chapter.title ?? "Chapter \(chapter.id)",
+                        duration: chapter.duration
+                    ))
+                    .accessibilityValue(isCurrent ? "Current chapter" : "")
+                    .accessibilityAddTraits(isCurrent ? .isSelected : [])
+                    .accessibilityHint("Plays this chapter")
                 }
                 .listStyle(.plain)
                 .background(Color.sapphoBackground)
@@ -856,10 +970,25 @@ struct ChaptersSheet: View {
 
 }
 
+/// Symbol above text, or next to it when the controls are stacked.
+private struct AdaptiveControlLabel<Content: View>: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(HStackLayout(spacing: 12))
+            : AnyLayout(VStackLayout(spacing: 6))
+        layout { content }
+    }
+}
+
 // MARK: - Playing Animation Bars
 struct PlayingAnimationBars: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     var body: some View {
-        TimelineView(.animation) { timeline in
+        TimelineView(.animation(paused: reduceMotion)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
             HStack(alignment: .bottom, spacing: 3) {
                 bar(time: time, speed: 5.0, minHeight: 3, maxHeight: 12, offset: 0)
@@ -895,7 +1024,7 @@ struct PlayerProgressBar: View {
             ZStack(alignment: .leading) {
                 // Track
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(Color.white.opacity(0.08))
+                    .fill(Color.sapphoTrack)
                     .frame(height: 4)
 
                 // Animated gradient fill

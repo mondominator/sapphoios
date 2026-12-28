@@ -128,6 +128,7 @@ struct LibraryView: View {
                     Text("Library")
                         .font(.sapphoTitle)
                         .foregroundColor(.sapphoTextHigh)
+                        .accessibilityAddTraits(.isHeader)
 
                     if totalBooks > 0 {
                         Text("\(totalBooks) audiobooks in your collection")
@@ -150,7 +151,7 @@ struct LibraryView: View {
                 }
 
                 // Authors & Genres - Two column
-                HStack(spacing: 12) {
+                AdaptiveStack(spacing: 12) {
                     CategoryCardMedium(
                         title: "Authors",
                         count: authorsCount,
@@ -171,7 +172,7 @@ struct LibraryView: View {
                 }
 
                 // Collections & Reading List - Two column (teal)
-                HStack(spacing: 12) {
+                AdaptiveStack(spacing: 12) {
                     CategoryCardMedium(
                         title: "Collections",
                         count: collectionsCount,
@@ -280,7 +281,7 @@ struct CategoryCardLarge: View {
                         .font(.sapphoTitleSmall)
                         .foregroundColor(.white)
                     Text("\(count)")
-                        .font(.system(size: 32, weight: .bold))
+                        .font(.sappho(32, weight: .bold))
                         .foregroundColor(.white)
                 }
 
@@ -297,7 +298,7 @@ struct CategoryCardLarge: View {
             }
             .padding(20)
             .frame(maxWidth: .infinity)
-            .frame(height: 140)
+            .adaptiveHeight(140)
             .background(
                 LinearGradient(colors: gradientColors, startPoint: .leading, endPoint: .trailing)
             )
@@ -306,7 +307,6 @@ struct CategoryCardLarge: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(count)")
-        .accessibilityHint("Double tap to browse \(title.lowercased())")
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -340,12 +340,12 @@ struct CategoryCardMedium: View {
                         .foregroundColor(.white)
                     Text(title)
                         .font(.sapphoDetailMedium)
-                        .foregroundColor(.white.opacity(0.9))
+                        .foregroundColor(Color.white.faint(0.9))
                 }
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 160)
+            .adaptiveHeight(160)
             .background(
                 LinearGradient(colors: gradientColors, startPoint: .topLeading, endPoint: .bottomTrailing)
             )
@@ -354,7 +354,6 @@ struct CategoryCardMedium: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title), \(count)")
-        .accessibilityHint("Double tap to browse \(title.lowercased())")
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -387,7 +386,7 @@ struct CategoryCardWide: View {
                     if let subtitle {
                         Text(subtitle)
                             .font(.sapphoCaption)
-                            .foregroundColor(.white.opacity(0.7))
+                            .foregroundColor(Color.white.faint(0.7))
                     }
                 }
 
@@ -395,11 +394,11 @@ struct CategoryCardWide: View {
 
                 Image(systemName: "chevron.right")
                     .font(.sapphoIconSmall)
-                    .foregroundColor(.white.opacity(0.5))
+                    .foregroundColor(Color.white.faint(0.5))
             }
             .padding(.horizontal, 20)
             .frame(maxWidth: .infinity)
-            .frame(height: 80)
+            .adaptiveHeight(80)
             .background(
                 LinearGradient(colors: gradientColors, startPoint: .leading, endPoint: .trailing)
             )
@@ -412,7 +411,6 @@ struct CategoryCardWide: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(title)
-        .accessibilityHint("Double tap to open \(title.lowercased())")
         .accessibilityAddTraits(.isButton)
     }
 }
@@ -522,7 +520,7 @@ struct AllBooksView: View {
                                 } label: {
                                     HStack(spacing: 6) {
                                         Text("Sort")
-                                            .font(.sapphoIconMini)
+                                            .font(.sapphoTinyDetail)
                                             .foregroundColor(.sapphoTextMuted)
                                         Text(sortOption.rawValue)
                                             .font(.sapphoDetail)
@@ -531,13 +529,17 @@ struct AllBooksView: View {
                                             .font(.sapphoTiny)
                                             .foregroundColor(.sapphoTextMuted)
                                     }
-                                    .lineLimit(1)
+                                    .adaptiveLineLimit(1)
                                     .fixedSize()
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(Color.sapphoSurface)
                                     .cornerRadius(8)
+                                    .growTapArea(0, 6)
                                 }
+                                .trimTapArea(0, 6)
+                                .accessibilityLabel("Sort")
+                                .accessibilityValue("\(sortOption.rawValue), \(sortAscending ? "ascending" : "descending")")
 
                                 // Filter dropdown
                                 Menu {
@@ -557,7 +559,7 @@ struct AllBooksView: View {
                                 } label: {
                                     HStack(spacing: 6) {
                                         Text("Show")
-                                            .font(.sapphoIconMini)
+                                            .font(.sapphoTinyDetail)
                                             .foregroundColor(.sapphoTextMuted)
                                         Text(filterOption.rawValue)
                                             .font(.sapphoDetail)
@@ -566,13 +568,17 @@ struct AllBooksView: View {
                                             .font(.sapphoTiny)
                                             .foregroundColor(.sapphoTextMuted)
                                     }
-                                    .lineLimit(1)
+                                    .adaptiveLineLimit(1)
                                     .fixedSize()
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(Color.sapphoSurface)
                                     .cornerRadius(8)
+                                    .growTapArea(0, 6)
                                 }
+                                .trimTapArea(0, 6)
+                                .accessibilityLabel("Show")
+                                .accessibilityValue(filterOption.rawValue)
 
                                 // Source dropdown (only with linked servers)
                                 if !sourceOptions.isEmpty {
@@ -593,24 +599,27 @@ struct AllBooksView: View {
                                     } label: {
                                         HStack(spacing: 6) {
                                             Text("From")
-                                                .font(.sapphoIconMini)
+                                                .font(.sapphoTinyDetail)
                                                 .foregroundColor(.sapphoTextMuted)
                                             Text(sourceFilter.label)
                                                 .font(.sapphoDetail)
                                                 .foregroundColor(.white)
-                                                .lineLimit(1)
+                                                .adaptiveLineLimit(1)
                                             Image(systemName: "chevron.down")
                                                 .font(.sapphoTiny)
                                                 .foregroundColor(.sapphoTextMuted)
                                         }
-                                        .lineLimit(1)
+                                        .adaptiveLineLimit(1)
                                         .fixedSize()
                                         .padding(.horizontal, 12)
                                         .padding(.vertical, 8)
                                         .background(Color.sapphoSurface)
                                         .cornerRadius(8)
+                                        .growTapArea(0, 6)
                                     }
-                                    .accessibilityLabel("Source: \(sourceFilter.label)")
+                                    .trimTapArea(0, 6)
+                                    .accessibilityLabel("Source")
+                                    .accessibilityValue(sourceFilter.label)
                                 }
                             }
                             .padding(.horizontal, 16)
@@ -745,6 +754,7 @@ struct AllBooksGridItem: View {
                             .background(Color.black.opacity(0.75))
                             .cornerRadius(4)
                             .padding(4)
+                            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
                             .layoutPriority(1)
                         }
                     }
@@ -775,9 +785,7 @@ struct AllBooksGridItem: View {
         }
         .aspectRatio(1, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(audiobook.title), by \(audiobook.author ?? "Unknown Author")\(isCompleted ? ", Completed" : progressPercent > 0 ? ", \(Int(progressPercent * 100)) percent complete" : "")\(audiobook.isQueued == true ? ", In reading list" : "")\(audiobook.sourceAccessibilitySuffix)")
-        .accessibilityHint("Double tap to view details")
+        .spoken(as: SpokenText.book(audiobook, details: [.rating]))
     }
 }
 

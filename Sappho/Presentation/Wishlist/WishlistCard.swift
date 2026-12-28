@@ -5,7 +5,7 @@ struct WishlistCard: View {
     let wishlist: Wishlist
 
     var body: some View {
-        HStack(spacing: 16) {
+        AdaptiveStack(spacing: 16) {
             Image(systemName: "checklist")
                 .font(.sapphoIconMedium)
                 .foregroundColor(.sapphoRating)
@@ -15,9 +15,9 @@ struct WishlistCard: View {
                 Text(wishlist.name)
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoTextHigh)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
-                HStack(spacing: 8) {
+                AdaptiveStack(spacing: 8, verticalSpacing: 4) {
                     WishlistTag(text: "Wishlist", color: .sapphoRating)
                     WishlistTag(text: wishlist.isPublic ? "Public" : "Private", color: .sapphoTextMedium)
                     Text("\(wishlist.items.count) \(wishlist.items.count == 1 ? "line" : "lines")")
@@ -29,16 +29,19 @@ struct WishlistCard: View {
                     Text(wishlist.items.prefix(5).map(\.text).joined(separator: " · "))
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                 }
             }
 
-            Spacer(minLength: 0)
+            UsualSizeOnly {
+                Spacer(minLength: 0)
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoDetail)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoDetail)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
         .background(Color.sapphoSurface)
         .cornerRadius(12)
@@ -46,7 +49,7 @@ struct WishlistCard: View {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.sapphoRating.opacity(0.35), lineWidth: 1)
         )
-        .accessibilityElement(children: .combine)
+        .spoken(as: SpokenText.wishlist(wishlist))
     }
 }
 

@@ -10,6 +10,7 @@ struct LoginView: View {
     @State private var isLoading: Bool = false
     @State private var errorMessage: String?
     @State private var showPassword: Bool = false
+    @FocusState private var isPasswordFocused: Bool
 
     var body: some View {
         ScrollView {
@@ -21,10 +22,12 @@ struct LoginView: View {
                         .aspectRatio(contentMode: .fit)
                         .frame(width: 100, height: 100)
                         .clipShape(RoundedRectangle(cornerRadius: 20))
+                        .accessibilityHidden(true)
 
                     Text("Sappho")
                         .font(.sapphoTitle)
                         .foregroundColor(.sapphoTextHigh)
+                        .accessibilityAddTraits(.isHeader)
 
                     Text("Audiobook Server")
                         .font(.sapphoSubheadline)
@@ -39,6 +42,7 @@ struct LoginView: View {
                         Text("Server URL")
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
 
                         TextField("https://your-server.com", text: $serverURL)
                             .textFieldStyle(SapphoTextFieldStyle())
@@ -55,6 +59,7 @@ struct LoginView: View {
                         Text("Username")
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
 
                         TextField("Username", text: $username)
                             .textFieldStyle(SapphoTextFieldStyle())
@@ -70,15 +75,18 @@ struct LoginView: View {
                         Text("Password")
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
 
                         HStack {
                             if showPassword {
                                 TextField("Password", text: $password)
                                     .textContentType(.password)
+                                    .focused($isPasswordFocused)
                                     .accessibilityLabel("Password, visible")
                             } else {
                                 SecureField("Password", text: $password)
                                     .textContentType(.password)
+                                    .focused($isPasswordFocused)
                                     .accessibilityLabel("Password")
                             }
 
@@ -87,11 +95,14 @@ struct LoginView: View {
                             } label: {
                                 Image(systemName: showPassword ? "eye.slash" : "eye")
                                     .foregroundColor(.sapphoTextMuted)
+                                    .growTapArea(12, 14)
                             }
+                            .trimTapArea(12, 14)
                             .accessibilityLabel(showPassword ? "Hide password" : "Show password")
-                            .accessibilityHint("Double tap to \(showPassword ? "hide" : "show") password")
                         }
                         .padding()
+                        .contentShape(Rectangle())
+                        .onTapGesture { isPasswordFocused = true }
                         .background(Color.sapphoSurface)
                         .cornerRadius(10)
                     }
@@ -101,6 +112,7 @@ struct LoginView: View {
                             .font(.sapphoCaption)
                             .foregroundColor(.sapphoSuccess)
                             .multilineTextAlignment(.center)
+                            .announces(notice)
                     }
 
                     // Error Message
@@ -110,7 +122,7 @@ struct LoginView: View {
                             .foregroundColor(.sapphoError)
                             .multilineTextAlignment(.center)
                             .accessibilityLabel("Error: \(error)")
-                            .accessibilityAddTraits(.isStaticText)
+                            .announces("Error: \(error)")
                     }
 
                     // Login Button
@@ -133,7 +145,7 @@ struct LoginView: View {
                     .disabled(isLoading || !isFormValid)
                     .opacity(isFormValid ? 1.0 : 0.6)
                     .accessibilityLabel(isLoading ? "Connecting to server" : "Login")
-                    .accessibilityHint(isFormValid ? "Double tap to login" : "Fill in all fields to enable login")
+                    .accessibilityHint(isFormValid ? "" : "Fill in all fields to enable login")
                 }
                 .padding(.horizontal, 24)
 
@@ -222,7 +234,7 @@ struct LoginView: View {
 struct SapphoTextFieldStyle: TextFieldStyle {
     func _body(configuration: TextField<Self._Label>) -> some View {
         configuration
-            .padding()
+            .fieldPadding(16)
             .background(Color.sapphoSurface)
             .cornerRadius(10)
             .foregroundColor(.sapphoTextHigh)
