@@ -122,6 +122,7 @@ final class UITestBookshelfServer: URLProtocol {
             return [["genre": "Fantasy", "count": 5], ["genre": "Science Fiction", "count": 1]] as [Row]
         case "/api/linked-servers/sources": return [Row]()
         case "/api/collections": return [collection]
+        case "/api/collections/1": return collection.merging(["books": books(4, 6)]) { $1 }
         case "/api/collections/for-book/1": return [Row]()
         case "/api/wishlist":
             let lines: [Row] = [["id": 1, "text": "Tin Harbour", "added_by": "Sam", "can_edit": true],

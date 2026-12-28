@@ -281,7 +281,9 @@ struct CreateCollectionSheet: View {
             Form {
                 Section {
                     TextField("Collection Name", text: $name)
+                        .accessibilityLabel("Collection Name")
                     TextField("Description (optional)", text: $description, axis: .vertical)
+                        .accessibilityLabel("Description, optional")
                         .lineLimit(3...6)
                 }
 

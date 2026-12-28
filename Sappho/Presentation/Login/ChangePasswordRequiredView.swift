@@ -39,12 +39,15 @@ struct ChangePasswordRequiredView: View {
 
                 VStack(spacing: 16) {
                     SecureField("Current password", text: $currentPassword)
+                        .accessibilityLabel("Current password")
                         .textContentType(.password)
                         .textFieldStyle(SapphoTextFieldStyle())
                     SecureField("New password", text: $newPassword)
+                        .accessibilityLabel("New password")
                         .textContentType(.newPassword)
                         .textFieldStyle(SapphoTextFieldStyle())
                     SecureField("Confirm new password", text: $confirmPassword)
+                        .accessibilityLabel("Confirm new password")
                         .textContentType(.newPassword)
                         .textFieldStyle(SapphoTextFieldStyle())
 

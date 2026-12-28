@@ -620,6 +620,7 @@ struct AudiobookDetailView: View {
 
                     // Review input
                     TextField("Write a review (optional)", text: $userReviewText, axis: .vertical)
+                        .accessibilityLabel("Review, optional")
                         .lineLimit(3...6)
                         .font(.sapphoBody)
                         .foregroundColor(.sapphoTextHigh)

@@ -28,6 +28,7 @@ struct WishlistSettingsSheet: View {
             Form {
                 Section {
                     TextField("Name", text: $name)
+                        .accessibilityLabel("Name")
                 } footer: {
                     if opened == nil {
                         Text("""

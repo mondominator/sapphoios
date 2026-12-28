@@ -184,6 +184,7 @@ struct SearchBar: View {
                 .accessibilityHidden(true)
 
             TextField("Search books, series, authors...", text: $text)
+                .accessibilityLabel("Search books, series and authors")
                 .font(.sapphoSubheadline)
                 .foregroundColor(.sapphoTextHigh)
                 .focused($isFocused)

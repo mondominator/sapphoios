@@ -1287,10 +1287,12 @@ struct CreateUserSheet: View {
             Form {
                 Section {
                     TextField("Username", text: $username)
+                        .accessibilityLabel("Username")
                         .textContentType(.username)
                         .autocapitalization(.none)
 
                     SecureField("Password", text: $password)
+                        .accessibilityLabel("Password")
                         .textContentType(.newPassword)
                 }
 

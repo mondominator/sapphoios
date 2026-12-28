@@ -138,6 +138,7 @@ struct WishlistView: View {
                 .frame(height: 80)
                 .listRowBackground(Color.sapphoBackground)
                 .listRowSeparator(.hidden)
+                .accessibilityHidden(true)
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
@@ -159,6 +160,7 @@ struct WishlistView: View {
     private var addRow: some View {
         AdaptiveStack(spacing: 12) {
             TextField("Add a book or author", text: $store.newText)
+                .accessibilityLabel("Add a book or author")
                 .font(.sapphoBody)
                 .foregroundColor(.sapphoTextHigh)
                 .focused($isFieldFocused)
