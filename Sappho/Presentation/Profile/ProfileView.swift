@@ -868,6 +868,7 @@ struct SettingsView: View {
 
 struct DownloadsView: View {
     @State private var downloadedBooks: [Audiobook] = []
+    @State private var showClearConfirmation = false
 
     private var downloadManager: DownloadManager { DownloadManager.shared }
 
@@ -896,9 +897,7 @@ struct DownloadsView: View {
                             Spacer()
 
                             Button {
-                                downloadManager.clearAllDownloads()
-                                loadDownloads()
-                                VoiceOver.announce("All downloads removed")
+                                showClearConfirmation = true
                             } label: {
                                 Text("Clear All")
                                     .font(.sapphoCaption)
@@ -937,6 +936,16 @@ struct DownloadsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.sapphoBackground, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
+        .alert("Clear All Downloads", isPresented: $showClearConfirmation) {
+            Button("Cancel", role: .cancel) { }
+            Button("Remove", role: .destructive) {
+                downloadManager.clearAllDownloads()
+                loadDownloads()
+                VoiceOver.announce("All downloads removed")
+            }
+        } message: {
+            Text("Remove all books from downloads? This will only delete the local files — your listening progress on the server will not be affected.")
+        }
         .onAppear {
             loadDownloads()
         }
@@ -1044,6 +1053,7 @@ struct AdminView: View {
     @State private var isLoading = true
     @State private var errorMessage: String?
     @State private var showCreateUserSheet = false
+    @State private var userToDelete: AdminUser?
     @State private var isScanning = false
     @State private var scanMessage: String?
 
@@ -1113,7 +1123,7 @@ struct AdminView: View {
                 } else {
                     ForEach(users) { user in
                         AdminUserRow(user: user, onDelete: {
-                            Task { await deleteUser(user.id) }
+                            userToDelete = user
                         })
                     }
                 }
@@ -1130,6 +1140,17 @@ struct AdminView: View {
             CreateUserSheet(onCreate: { username, password, isAdmin in
                 await createUser(username: username, password: password, isAdmin: isAdmin)
             })
+        }
+        .alert("Delete User", isPresented: Binding(
+            get: { userToDelete != nil },
+            set: { if !$0 { userToDelete = nil } }
+        ), presenting: userToDelete) { user in
+            Button("Cancel", role: .cancel) { }
+            Button("Delete", role: .destructive) {
+                Task { await deleteUser(user.id) }
+            }
+        } message: { user in
+            Text("Are you sure you want to delete \"\(user.username)\"? Their listening progress is deleted too. This cannot be undone.")
         }
         .alert(
             "Error",

@@ -102,6 +102,9 @@ struct MainView: View {
                             withAnimation(Motion.animation(.spring(response: 0.35, dampingFraction: 0.86))) {
                                 audioPlayer.showFullPlayer = newValue
                             }
+                            // Closed by hand. When a notification closes it,
+                            // the focus belongs to what that opens.
+                            if !newValue { focusMiniPlayer() }
                         }
                     ))
                     // Parked below the screen while it is closed.
@@ -114,13 +117,7 @@ struct MainView: View {
         .accessibilityAction(.magicTap) {
             if audioPlayer.currentAudiobook != nil { audioPlayer.togglePlayPause() }
         }
-        .onChange(of: audioPlayer.showFullPlayer) { _, isOpen in
-            guard !isOpen else { return } // PlayerView takes the focus itself
-            Task {
-                try? await Task.sleep(for: .milliseconds(400))
-                isMiniPlayerFocused = true
-            }
-        }
+        .announces(audioPlayer.playbackError)
         .sheet(isPresented: $showDownloads) {
             NavigationStack {
                 DownloadsView()
@@ -391,6 +388,13 @@ struct MainView: View {
         }
     }
 
+    private func focusMiniPlayer() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if !audioPlayer.showFullPlayer { isMiniPlayerFocused = true }
+        }
+    }
+
     private func refreshUnreadCount() async {
         if let count = try? await api?.getUnreadNotificationCount() {
             await MainActor.run {
@@ -550,10 +554,10 @@ struct MiniPlayerView: View {
                 .padding(.horizontal, 8)
                 .playbackPositionAccessibility(
                     label: showChapterProgress && audioPlayer.currentChapter != nil ? "Chapter position" : "Playback position",
-                    position: audioPlayer.position - barStart,
+                    position: (audioPlayer.steppedPosition ?? audioPlayer.position) - barStart,
                     duration: barDuration
-                ) { target in
-                    Task { await audioPlayer.seek(to: barStart + target) }
+                ) { forward in
+                    audioPlayer.stepPosition(forward: forward, start: barStart, length: barDuration)
                 }
 
                 // Main content
@@ -584,7 +588,7 @@ struct MiniPlayerView: View {
                                 .lineLimit(1)
 
                             // Chapter name (if available)
-                            if let chapter = audioPlayer.currentChapter, let chapterTitle = chapter.title {
+                            if let chapter = audioPlayer.currentChapter, let chapterTitle = chapter.ownTitle {
                                 Text(chapterTitle)
                                     .font(.sapphoTiny)
                                     .foregroundColor(Color.sapphoPrimaryLight.opacity(0.8))
@@ -610,7 +614,7 @@ struct MiniPlayerView: View {
                     .accessibilityValue(SpokenText.playbackState(
                         isPlaying: audioPlayer.isPlaying,
                         isBuffering: audioPlayer.isBuffering,
-                        chapter: audioPlayer.currentChapter?.title
+                        chapter: audioPlayer.currentChapterTitle
                     ))
                     .accessibilityHint("Opens the player")
                     .accessibilityAddTraits(.isButton)

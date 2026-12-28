@@ -63,6 +63,59 @@ final class PlayerAccessibilityTests: XCTestCase {
         XCTAssertEqual(player.playbackSpeed, 1)
     }
 
+    func testSwipesMoveThePositionAndAddUp() async {
+        player.showFullPlayer = true
+        await waitFor("Chapter position", present: true)
+        // Chapter 9 starts at 14,400; a swipe is one minute.
+        element("Chapter position")?.accessibilityIncrement()
+        await waitForPosition(15_180)
+
+        // Faster than the player seeks and the screen redraws.
+        let slider = element("Chapter position")
+        slider?.accessibilityIncrement()
+        slider?.accessibilityIncrement()
+        slider?.accessibilityIncrement()
+        await waitForPosition(15_360)
+        slider?.accessibilityDecrement()
+        slider?.accessibilityDecrement()
+        await waitForPosition(15_240)
+        try? await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(element("Chapter position")?.accessibilityValue, "14 minutes of 30 minutes")
+    }
+
+    func testSwipeDoesNothingWhileTheLengthIsUnknown() async {
+        let chapter = Chapter(id: 4711, audiobookId: 1, chapterNumber: 1, startTime: 14_400, duration: nil, title: nil)
+        player.duration = 0
+        for current in [chapter, nil] {
+            let label = current == nil ? "Playback position" : "Chapter position"
+            player.currentChapter = current
+            for isOpen in [false, true] {
+                player.showFullPlayer = isOpen
+                await waitFor("Minimize player", present: isOpen)
+                await waitFor(label, present: true)
+                element(label)?.accessibilityIncrement()
+                element(label)?.accessibilityDecrement()
+                try? await Task.sleep(for: .milliseconds(200))
+                XCTAssertEqual(player.position, 15_120, "\(label), player open: \(isOpen)")
+            }
+        }
+    }
+
+    func testChapterWithoutTitleIsNamedByItsPlace() async {
+        let chapters = (0..<3).map {
+            Chapter(id: 4711 + $0, audiobookId: 1, chapterNumber: $0, startTime: Double($0) * 60, duration: 60, title: nil)
+        }
+        window.rootViewController = UIHostingController(rootView: ChaptersSheet(chapters: chapters, currentChapter: nil) { _ in })
+        await waitFor("Chapter 2, 1 minute", present: true)
+    }
+
+    private func waitForPosition(_ position: TimeInterval, file: StaticString = #filePath, line: UInt = #line) async {
+        for _ in 0..<40 where player.position != position {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(player.position, position, file: file, line: line)
+    }
+
     private func element(_ label: String) -> NSObject? {
         VoiceOverTree.elements(in: window).first { $0.accessibilityLabel == label }
     }

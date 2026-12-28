@@ -1122,6 +1122,21 @@ struct FetchChaptersResponse: Codable {
     let chapterCount: Int?
 }
 
+extension Chapter {
+    /// The chapter's own title, or nil when it has none.
+    var ownTitle: String? {
+        title.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
+    }
+}
+
+extension [Chapter] {
+    /// The title of one of these chapters, or "Chapter" and its place in the
+    /// book when it has none.
+    func title(of chapter: Chapter) -> String {
+        chapter.ownTitle ?? "Chapter \(firstIndex { $0.id == chapter.id }.map { $0 + 1 } ?? chapter.chapterNumber)"
+    }
+}
+
 struct ChapterUpdate: Codable {
     let id: Int
     let title: String

@@ -20,24 +20,24 @@ struct EditChaptersSheet: View {
 
                 ScrollView {
                     VStack(spacing: 1) {
-                        ForEach(chapters) { chapter in
+                        ForEach(Array(chapters.enumerated()), id: \.element.id) { index, chapter in
                             HStack(spacing: 12) {
-                                Text("\(chapter.chapterNumber)")
+                                Text("\(index + 1)")
                                     .font(.sapphoCaption)
                                     .foregroundColor(.sapphoTextMuted)
                                     .frame(minWidth: 30, alignment: .trailing)
                                     .accessibilityHidden(true)
 
                                 TextField(
-                                    "Chapter \(chapter.chapterNumber)",
+                                    "Chapter \(index + 1)",
                                     text: Binding(
-                                        get: { editedTitles[chapter.id] ?? chapter.title ?? "Chapter \(chapter.chapterNumber)" },
+                                        get: { editedTitles[chapter.id] ?? chapters.title(of: chapter) },
                                         set: { editedTitles[chapter.id] = $0 }
                                     )
                                 )
                                 .font(.sapphoBody)
                                 .foregroundColor(.sapphoTextHigh)
-                                .accessibilityLabel("Title of chapter \(chapter.chapterNumber)")
+                                .accessibilityLabel("Title of chapter \(index + 1)")
                                 .fieldPadding(10)
                                 .background(Color.sapphoSurface)
                                 .cornerRadius(8)

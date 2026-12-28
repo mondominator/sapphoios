@@ -94,7 +94,7 @@ struct ListeningHistorySheet: View {
                 break
             }
         }
-        return matched?.title
+        return matched.map { chapters.title(of: $0) }
     }
 
     private func formatPosition(_ totalSeconds: Int) -> String {

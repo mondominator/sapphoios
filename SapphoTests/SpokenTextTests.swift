@@ -59,18 +59,44 @@ final class SpokenTextTests: XCTestCase {
     func testSwipeStaysInsideTheBook() {
         XCTAssertEqual(SpokenText.seekTarget(from: 100, duration: 43_200, forward: false), 0)
         XCTAssertEqual(SpokenText.seekTarget(from: 43_100, duration: 43_200, forward: true), 43_199)
-        XCTAssertEqual(SpokenText.seekTarget(from: 0, duration: 0, forward: true), 0)
+    }
+
+    /// The length is unknown until a stream has started: a swipe must not
+    /// throw the listener back to the start.
+    func testSwipeDoesNothingWhileTheLengthIsUnknown() {
+        for duration: TimeInterval in [0, -20, .nan, .infinity] {
+            XCTAssertNil(SpokenText.seekTarget(from: 900, duration: duration, forward: true))
+            XCTAssertNil(SpokenText.seekTarget(from: 900, duration: duration, forward: false))
+        }
+        XCTAssertNil(SpokenText.seekTarget(from: .nan, duration: 1800, forward: true))
+        XCTAssertEqual(SpokenText.position(900, of: 0), "15 minutes")
     }
 
     /// Each swipe has to change what is said, or it seems to do nothing.
     func testEverySwipeIsHeard() {
         for duration: TimeInterval in [300, 1800, 43_200] {
-            let next = SpokenText.seekTarget(from: 120, duration: duration, forward: true)
+            let next = SpokenText.seekTarget(from: 120, duration: duration, forward: true) ?? 120
             XCTAssertNotEqual(SpokenText.position(120, of: duration), SpokenText.position(next, of: duration))
         }
     }
 
     // MARK: - Player
+
+    func testSpeedIsShownWithAllItsDecimals() {
+        XCTAssertEqual(PlaybackSpeeds.presets.map(PlaybackSpeeds.label),
+                       ["0.5x", "0.75x", "1x", "1.25x", "1.5x", "1.75x", "2x", "2.5x", "3x"])
+        XCTAssertEqual(PlaybackSpeeds.label(1.1), "1.1x")
+        // What adding up steps of 0.1 leads to.
+        XCTAssertEqual(PlaybackSpeeds.label(1.3000001), "1.3x")
+    }
+
+    func testChapterWithoutTitleIsNamedByItsPlace() {
+        let titles: [String?] = ["Prologue", nil, "", "  "]
+        let chapters = titles.enumerated().map { index, title in
+            Chapter(id: 4711 + index, audiobookId: 1, chapterNumber: index, startTime: Double(index) * 60, duration: 60, title: title)
+        }
+        XCTAssertEqual(chapters.map(chapters.title), ["Prologue", "Chapter 2", "Chapter 3", "Chapter 4"])
+    }
 
     func testSpeedInWords() {
         XCTAssertEqual(SpokenText.speed(1), "Normal")

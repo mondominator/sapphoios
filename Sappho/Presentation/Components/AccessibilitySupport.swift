@@ -70,13 +70,14 @@ extension View {
         modifier(SapphoFontModifier(font))
     }
 
-    /// A line limit for the usual text sizes; the accessibility sizes wrap.
+    /// A line limit for the usual text sizes. Larger text gets a line more,
+    /// the accessibility sizes wrap.
     func adaptiveLineLimit(_ lines: Int, accessibility: Int? = nil) -> some View {
         modifier(AdaptiveLineLimit(lines: lines, accessibilityLines: accessibility))
     }
 
-    /// A fixed height for the usual text sizes; the accessibility sizes get
-    /// the height their text needs, but never less.
+    /// A fixed height for the usual text sizes; larger text gets the height
+    /// it needs, but never less.
     func adaptiveHeight(_ height: CGFloat) -> some View {
         modifier(AdaptiveHeight(height: height))
     }
@@ -88,7 +89,7 @@ private struct AdaptiveLineLimit: ViewModifier {
     let accessibilityLines: Int?
 
     func body(content: Content) -> some View {
-        content.lineLimit(typeSize.isAccessibilitySize ? accessibilityLines : lines)
+        content.lineLimit(typeSize.isAccessibilitySize ? accessibilityLines : typeSize > .large ? lines + 1 : lines)
     }
 }
 
@@ -99,6 +100,8 @@ private struct AdaptiveHeight: ViewModifier {
     func body(content: Content) -> some View {
         if typeSize.isAccessibilitySize {
             content.padding(.vertical, 8).frame(minHeight: height)
+        } else if typeSize > .large {
+            content.frame(minHeight: height)
         } else {
             content.frame(height: height)
         }
@@ -240,7 +243,7 @@ extension View {
         label: String,
         position: TimeInterval,
         duration: TimeInterval,
-        seek: @escaping (TimeInterval) -> Void
+        step: @escaping (_ forward: Bool) -> Void
     ) -> some View {
         accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
@@ -248,9 +251,9 @@ extension View {
             .accessibilityAdjustableAction { direction in
                 switch direction {
                 case .increment:
-                    seek(SpokenText.seekTarget(from: position, duration: duration, forward: true))
+                    step(true)
                 case .decrement:
-                    seek(SpokenText.seekTarget(from: position, duration: duration, forward: false))
+                    step(false)
                 @unknown default:
                     break
                 }

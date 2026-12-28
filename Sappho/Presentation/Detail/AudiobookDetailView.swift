@@ -878,7 +878,7 @@ struct AudiobookDetailView: View {
                                 Image(systemName: "bookmark.fill")
                                     .font(.sapphoIconMini)
                                     .foregroundColor(.sapphoPrimary)
-                                Text(chapter.title ?? "Chapter \(chapterIndex + 1)")
+                                Text(chapters.title(of: chapter))
                                     .font(.sapphoSmall)
                                     .foregroundColor(.sapphoTextMuted)
                                     .adaptiveLineLimit(1)
@@ -908,7 +908,7 @@ struct AudiobookDetailView: View {
             completed: progress.completed == 1
         )]
         if let index = chapters.lastIndex(where: { $0.startTime <= Double(progress.position) }) {
-            let title = chapters[index].title
+            let title = chapters.title(of: chapters[index])
             parts.append("Chapter \(index + 1) of \(chapters.count)")
             if title != "Chapter \(index + 1)" { parts.append(title) }
         }

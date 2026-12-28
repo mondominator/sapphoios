@@ -46,7 +46,11 @@ enum SpokenText {
     /// keep talking over the book.
     static func position(_ position: TimeInterval, of duration: TimeInterval) -> String {
         let total = wholeSeconds(duration)
-        guard total > 0 else { return "Not started" }
+        guard total > 0 else {
+            // The length is not known yet.
+            let minutes = wholeSeconds(position) / 60
+            return minutes == 0 ? "Not started" : self.duration(minutes * 60)
+        }
         let current = min(wholeSeconds(position), total)
         if duration < shortDuration {
             return "\(exactDuration(current / 15 * 15)) of \(exactDuration(total))"
@@ -67,7 +71,9 @@ enum SpokenText {
     }
 
     /// Where the position lands after one swipe, inside the book or chapter.
-    static func seekTarget(from position: TimeInterval, duration: TimeInterval, forward: Bool) -> TimeInterval {
+    /// Nil while the length is unknown: there is nowhere sensible to go.
+    static func seekTarget(from position: TimeInterval, duration: TimeInterval, forward: Bool) -> TimeInterval? {
+        guard duration.isFinite, duration > 0, position.isFinite else { return nil }
         let step = seekStep(duration: duration)
         // The very end would finish the book or leave the chapter.
         let last = max(0, duration - 1)
@@ -78,9 +84,8 @@ enum SpokenText {
 
     /// 1.25 → "1.25 times", 1 → "Normal".
     static func speed(_ speed: Float) -> String {
-        let rounded = (Double(speed) * 100).rounded() / 100
-        if rounded == 1 { return "Normal" }
-        return "\(rounded.formatted(.number.precision(.fractionLength(0...2)).locale(english))) times"
+        let number = PlaybackSpeeds.number(speed)
+        return number == "1" ? "Normal" : "\(number) times"
     }
 
     static func sleepTimer(remaining: TimeInterval?, atEndOfChapter: Bool) -> String {
@@ -277,6 +282,15 @@ enum SpokenText {
 /// The speeds offered as buttons, and as steps for VoiceOver.
 enum PlaybackSpeeds {
     static let presets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0]
+
+    /// "1.25x", as the player shows it.
+    static func label(_ speed: Float) -> String { "\(number(speed))x" }
+
+    /// "1.25", "1.5", "2": all decimals a speed has, and no more.
+    static func number(_ speed: Float) -> String {
+        ((Double(speed) * 100).rounded() / 100)
+            .formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier: "en_US")))
+    }
 
     /// The next preset up or down, or nil at either end.
     static func next(after speed: Float, faster: Bool) -> Float? {

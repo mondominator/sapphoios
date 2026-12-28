@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Shows the player's current problem (stream failed, file ended early) with
 /// a Retry button. Playback failures used to be invisible: the UI kept saying
-/// "playing" at a frozen position.
+/// "playing" at a frozen position. Both players show it, so MainView announces
+/// the problem, once.
 struct PlaybackErrorBanner: View {
     @Environment(AudioPlayerService.self) private var audioPlayer
 
@@ -32,7 +33,6 @@ struct PlaybackErrorBanner: View {
             .background(Color.sapphoSurfaceElevated)
             .cornerRadius(10)
             .accessibilityElement(children: .contain)
-            .announces(message)
         }
     }
 }
