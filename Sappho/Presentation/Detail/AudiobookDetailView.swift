@@ -517,6 +517,7 @@ struct AudiobookDetailView: View {
                             .foregroundColor(.sapphoTextHigh)
                     }
                     .spoken(as: "Average rating: \(SpokenText.rating(Double(avg.average ?? 0)))")
+                    .accessibilityAddTraits(.isStaticText)
                 }
 
                 // Rate button - pill style

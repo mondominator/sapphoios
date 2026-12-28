@@ -625,7 +625,7 @@ struct MiniPlayerView: View {
                             Image(systemName: "gobackward.10")
                                 .font(.sapphoIconTiny)
                                 .foregroundColor(.sapphoTextMuted)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 36, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .frame(width: 36, height: 36)
@@ -667,7 +667,7 @@ struct MiniPlayerView: View {
                             Image(systemName: "goforward.10")
                                 .font(.sapphoIconTiny)
                                 .foregroundColor(.sapphoTextMuted)
-                                .frame(width: 44, height: 44)
+                                .frame(width: 36, height: 44)
                                 .contentShape(Rectangle())
                         }
                         .frame(width: 36, height: 36)

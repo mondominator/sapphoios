@@ -197,6 +197,7 @@ struct PlayerView: View {
                         "Series: \(series)",
                         audiobook.seriesPosition.map { "Book \(SpokenText.seriesNumber($0))" },
                     ]))
+                    .accessibilityAddTraits(.isStaticText)
                     .font(.sapphoCaption)
                     .foregroundColor(Color.sapphoTextMuted.faint(0.8))
                 }
