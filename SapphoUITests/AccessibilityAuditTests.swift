@@ -121,17 +121,6 @@ final class AccessibilityAuditTests: XCTestCase {
 
     // MARK: - VoiceOver
 
-    /// The player lies over the app without being a sheet: closed it must not
-    /// be found, open nothing behind it may be.
-    func testPlayerHidesWhatIsBehindIt() {
-        launch()
-        XCTAssertFalse(app.buttons["Minimize player"].exists, "the closed player can be reached")
-        openPlayer()
-        XCTAssertFalse(app.buttons["Library"].exists, "the tab bar behind the player can be reached")
-        app.buttons["Minimize player"].tap()
-        XCTAssertTrue(app.buttons["Library"].waitForExistence(timeout: 10))
-    }
-
     func testPlayerSaysPositionAndStates() {
         launch()
         openPlayer()

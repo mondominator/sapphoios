@@ -431,6 +431,7 @@ struct AudiobookDetailView: View {
                         .accessibilityElement()
                         .accessibilityLabel(displayBook.title)
                         .accessibilityAddTraits(.isHeader)
+                        .accessibilitySortPriority(1)
                 }
 
             // Bookmark button (top right)

@@ -693,7 +693,6 @@ struct SpeedPickerSheet: View {
                     }
                 }
                 .tint(.sapphoPrimary)
-                .accessibilityLabel("Speed")
                 .accessibilityValue(SpokenText.speed(speed))
                 .padding(.horizontal, 16)
                 .onChange(of: speed) { _, newSpeed in

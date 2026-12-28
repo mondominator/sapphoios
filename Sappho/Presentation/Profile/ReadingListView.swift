@@ -44,7 +44,7 @@ struct ReadingListView: View {
                         }
                         .pickerStyle(.menu)
                         .tint(.sapphoPrimary)
-                        .accessibilityLabel("Sort by")
+                        .accessibilityValue(sortOptions.first { $0.0 == sortOption }?.1 ?? "")
 
                         UsualSizeOnly { Spacer() }
 
