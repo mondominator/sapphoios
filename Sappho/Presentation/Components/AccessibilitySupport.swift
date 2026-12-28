@@ -25,6 +25,11 @@ struct SapphoFont {
         SapphoFont(size: size, weight: .bold, design: design, maxScale: maxScale)
     }
 
+    /// For a symbol in a tile or button that stays the same size.
+    func limited(to scale: CGFloat) -> SapphoFont {
+        SapphoFont(size: size, weight: weight, design: design, maxScale: scale)
+    }
+
     /// The system style nearest in size: large text grows less than small text.
     var textStyle: Font.TextStyle {
         switch size {

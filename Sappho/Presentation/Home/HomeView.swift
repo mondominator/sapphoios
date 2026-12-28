@@ -281,7 +281,7 @@ struct AudiobookCard: View {
                                 .fill(Color.sapphoSuccess)
                                 .frame(width: 24, height: 24)
                             Image(systemName: "checkmark")
-                                .font(.sappho(12, weight: .bold))
+                                .font(.sappho(12, weight: .bold, maxScale: 1.4))
                                 .foregroundColor(.white)
                         }
                         .padding(6)

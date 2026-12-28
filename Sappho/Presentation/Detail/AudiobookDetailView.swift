@@ -441,7 +441,7 @@ struct AudiobookDetailView: View {
                         Task { await toggleFavorite() }
                     } label: {
                         Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
-                            .font(.sapphoTitleSmall)
+                            .font(.sapphoTitleSmall.limited(to: 1.25))
                             .foregroundColor(isFavorite ? .sapphoPrimary : .white)
                             .frame(width: 40, height: 40)
                             .background(Color.black.opacity(0.5))
@@ -769,7 +769,7 @@ struct AudiobookDetailView: View {
                     showMoreMenu = true
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.sapphoHeadline)
+                        .font(.sapphoHeadline.limited(to: 1.6))
                         .foregroundColor(.sapphoTextHigh)
                         .frame(width: 48, height: 60)
                         .background(Color.sapphoSurface.opacity(0.5))
@@ -1055,7 +1055,7 @@ struct AudiobookDetailView: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.sapphoHeadlineMedium)
+                    .font(.sapphoHeadlineMedium.limited(to: 1.4))
                     .foregroundColor(color)
                     .frame(width: 40, height: 40)
                     .background(color.opacity(0.12))

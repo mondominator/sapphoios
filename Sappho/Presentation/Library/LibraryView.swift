@@ -292,7 +292,7 @@ struct CategoryCardLarge: View {
                         .fill(Color.white.opacity(0.2))
                         .frame(width: 56, height: 56)
                     Image(systemName: icon)
-                        .font(.sapphoTitle)
+                        .font(.sapphoTitle.limited(to: 1.25))
                         .foregroundColor(.white)
                 }
             }
@@ -328,7 +328,7 @@ struct CategoryCardMedium: View {
                         .fill(Color.white.opacity(0.2))
                         .frame(width: 48, height: 48)
                     Image(systemName: icon)
-                        .font(.sapphoTitleMedium)
+                        .font(.sapphoTitleMedium.limited(to: 1.25))
                         .foregroundColor(.white)
                 }
 
@@ -375,7 +375,7 @@ struct CategoryCardWide: View {
                         .fill(Color.white.opacity(0.1))
                         .frame(width: 48, height: 48)
                     Image(systemName: icon)
-                        .font(.sapphoTitleMedium)
+                        .font(.sapphoTitleMedium.limited(to: 1.25))
                         .foregroundColor(.white)
                 }
 

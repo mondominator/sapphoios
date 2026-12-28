@@ -37,8 +37,8 @@ final class AccessibilityAuditTests: XCTestCase {
             return issue.compactDescription.contains("partially")
         case .textClipped:
             // One line in the mini player; VoiceOver says all of it, and so
-            // does the full player.
-            return issue.element?.label == "Chapter 9: The Storm Bell"
+            // does the full player. And a text field scrolls sideways.
+            return issue.element?.label == "Chapter 9: The Storm Bell" || issue.element?.elementType == .textField
         case .elementDetection:
             // The running times: said by the position above them.
             return issue.element == nil

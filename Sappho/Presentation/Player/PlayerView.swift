@@ -42,7 +42,7 @@ struct PlayerView: View {
                             showFullPlayer = false
                         } label: {
                             Image(systemName: "chevron.down")
-                                .font(.sapphoHeadline)
+                                .font(.sapphoHeadline.limited(to: 1.6))
                                 .foregroundColor(.sapphoTextHigh)
                                 .frame(width: 44, height: 44)
                                 .contentShape(Rectangle())
@@ -71,10 +71,14 @@ struct PlayerView: View {
                     .padding(.vertical, 8)
                 }
 
-                // In the middle, or scrolling where larger text does not fit.
-                ScrollIfNeeded {
-                    content(audiobook)
-                        .frame(maxHeight: .infinity)
+                // Scrolls where larger text does not fit. Not at the usual
+                // size: there a swipe down anywhere closes the player.
+                if typeSize <= .large {
+                    centered { content(audiobook) }
+                } else {
+                    ScrollIfNeeded {
+                        centered { content(audiobook) }
+                    }
                 }
             }
             .offset(y: dragOffset)
@@ -154,6 +158,14 @@ struct PlayerView: View {
                 title: "Nothing Playing",
                 message: "Select an audiobook to start listening"
             )
+        }
+    }
+
+    private func centered(@ViewBuilder _ content: () -> some View) -> some View {
+        VStack(spacing: 0) {
+            Spacer()
+            content()
+            Spacer()
         }
     }
 

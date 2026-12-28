@@ -235,6 +235,13 @@ Color.sapphoTextMuted   // #9ca3af
 
 ## Development Notes
 
+### Accessibility
+
+- Fonts: `.font(.sapphoBody)` or `.font(.sappho(15))`, never `.system(size:)`; they follow the text size. Rows that need more room at the accessibility sizes use `AdaptiveStack`, `adaptiveLineLimit`, `adaptiveHeight` (`Components/AccessibilitySupport.swift`).
+- What VoiceOver says about books, times and states is built in `Domain/SpokenText.swift`. A card or row is one element (`.spoken(as:)`); an icon button has a label, and its state as the value.
+- Animations go through `Motion` or check Reduce Motion. Things that appear are said with `VoiceOver.announce`.
+- `-uiTestBookshelf` (debug builds) starts the app with a made-up library; `AccessibilityAuditTests` runs Apple's audit on it.
+
 ### JSON Snake Case
 
 Server returns snake_case, models use camelCase with CodingKeys:

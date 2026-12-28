@@ -153,7 +153,7 @@ struct WrapStoryView: View {
                 Spacer()
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.sappho(18, weight: .semibold))
+                        .font(.sappho(18, weight: .semibold, maxScale: 1.6))
                         .foregroundColor(theme.text)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
