@@ -28,6 +28,7 @@ struct MainView: View {
     @State private var libraryNavigationPath = NavigationPath()
     @State private var unreadCount: Int = 0
     @State private var wrapModel = WrapViewModel.shared
+    @AccessibilityFocusState private var isMiniPlayerFocused: Bool
 
     private var downloadManager: DownloadManager { DownloadManager.shared }
 
@@ -79,29 +80,44 @@ struct MainView: View {
                 MiniPlayerView(showFullPlayer: Binding(
                     get: { audioPlayer.showFullPlayer },
                     set: { newValue in
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                        withAnimation(Motion.animation(.spring(response: 0.35, dampingFraction: 0.86))) {
                             audioPlayer.showFullPlayer = newValue
                         }
                     }
-                ))
+                ), isFocused: $isMiniPlayerFocused)
+                // Larger than this it would cover most of the screen; the
+                // full player has the same texts without a limit.
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             }
         }
+        // The full player lies over all this without being a sheet, so
+        // VoiceOver has to be kept out of what is behind it.
+        .accessibilityHidden(audioPlayer.showFullPlayer)
         .overlay {
             if audioPlayer.currentAudiobook != nil {
                 GeometryReader { geometry in
                     PlayerView(showFullPlayer: Binding(
                         get: { audioPlayer.showFullPlayer },
                         set: { newValue in
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
+                            withAnimation(Motion.animation(.spring(response: 0.35, dampingFraction: 0.86))) {
                                 audioPlayer.showFullPlayer = newValue
                             }
+                            // Closed by hand. When a notification closes it,
+                            // the focus belongs to what that opens.
+                            if !newValue { focusMiniPlayer() }
                         }
                     ))
+                    // Parked below the screen while it is closed.
+                    .accessibilityHidden(!audioPlayer.showFullPlayer)
                     .offset(y: audioPlayer.showFullPlayer ? 0 : geometry.size.height + geometry.safeAreaInsets.top + geometry.safeAreaInsets.bottom)
                 }
                 .zIndex(1)
             }
         }
+        .accessibilityAction(.magicTap) {
+            if audioPlayer.currentAudiobook != nil { audioPlayer.togglePlayPause() }
+        }
+        .announces(audioPlayer.playbackError)
         .sheet(isPresented: $showDownloads) {
             NavigationStack {
                 DownloadsView()
@@ -184,7 +200,6 @@ struct MainView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
             }
             .accessibilityLabel("Sappho home")
-            .accessibilityHint("Double tap to go to home screen")
 
             Spacer()
 
@@ -233,8 +248,10 @@ struct MainView: View {
                 .contentShape(Rectangle())
         }
         .accessibilityLabel(tabLabel)
-        .accessibilityHint(selectedTab == tab ? "Currently selected" : "Double tap to switch to \(tabLabel)")
-        .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+        .accessibilityAddTraits(selectedTab == tab && !showProfile ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer {
+            Label(tabLabel, systemImage: icon)
+        }
     }
 
     // MARK: - Avatar Menu
@@ -295,17 +312,21 @@ struct MainView: View {
             }
         }
         .accessibilityLabel("User menu")
-        .accessibilityHint("Double tap to open profile and settings menu")
+        .accessibilityHint("Profile, downloads and logout")
+        .accessibilityShowsLargeContentViewer {
+            Label("User menu", systemImage: "person.fill")
+        }
     }
 
     private var avatarInitialView: some View {
         ZStack {
             Circle()
-                .fill(Color.sapphoPrimary)
+                .fill(Color.sapphoPrimaryFill)
                 .frame(width: 40, height: 40)
             Text(userInitial)
                 .font(.sapphoSubheadline)
                 .foregroundColor(.white)
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         }
     }
 
@@ -329,11 +350,17 @@ struct MainView: View {
                             .background(Color.red)
                             .clipShape(Circle())
                             .offset(x: 4, y: -2)
+                            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
                     }
                 }
+                .growTapArea(2, 2)
         }
+        .trimTapArea(2, 2)
         .accessibilityLabel("Notifications")
-        .accessibilityHint(unreadCount > 0 ? "\(unreadCount) unread notifications" : "No unread notifications")
+        .accessibilityValue(unreadCount > 0 ? "\(unreadCount) unread" : "None unread")
+        .accessibilityShowsLargeContentViewer {
+            Label("Notifications", systemImage: "bell")
+        }
     }
 
     // MARK: - Helpers
@@ -361,6 +388,13 @@ struct MainView: View {
         }
     }
 
+    private func focusMiniPlayer() {
+        Task {
+            try? await Task.sleep(for: .milliseconds(400))
+            if !audioPlayer.showFullPlayer { isMiniPlayerFocused = true }
+        }
+    }
+
     private func refreshUnreadCount() async {
         if let count = try? await api?.getUnreadNotificationCount() {
             await MainActor.run {
@@ -384,7 +418,11 @@ struct MainView: View {
 struct MiniPlayerView: View {
     @Environment(AudioPlayerService.self) private var audioPlayer
     @AppStorage("showChapterProgress") private var showChapterProgress = true
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var showFullPlayer: Bool
+    let isFocused: AccessibilityFocusState<Bool>.Binding
+    @Environment(\.dynamicTypeSize) private var typeSize
+    private var isAccessibilitySize: Bool { typeSize.isAccessibilitySize }
 
     @State private var isSeeking = false
     @State private var seekPosition: Double = 0
@@ -405,8 +443,41 @@ struct MiniPlayerView: View {
 
     private var playButtonColor: Color {
         audioPlayer.isPlaying
-            ? Color.sapphoPlayingGreen
-            : Color.sapphoPrimaryLight
+            ? Color.sapphoPauseFill
+            : Color.sapphoPlayFill
+    }
+
+    /// The chapter or the whole book, as the bar shows it.
+    private var barStart: TimeInterval {
+        showChapterProgress ? audioPlayer.currentChapter?.startTime ?? 0 : 0
+    }
+
+    private var barDuration: TimeInterval {
+        guard showChapterProgress, let chapter = audioPlayer.currentChapter else { return audioPlayer.duration }
+        return chapter.duration ?? (audioPlayer.duration - chapter.startTime)
+    }
+
+    private func startPulsing() {
+        guard !reduceMotion else { return }
+        withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
+            coverPulsing = true
+        }
+        withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
+            gradientPhase = 1.5
+        }
+    }
+
+    private func stopPulsing() {
+        withAnimation(.easeInOut(duration: 0.3)) {
+            coverPulsing = false
+            gradientPhase = 0
+        }
+    }
+
+    private func openFullPlayer() {
+        withAnimation(Motion.animation(.spring(response: 0.35, dampingFraction: 0.86))) {
+            audioPlayer.showFullPlayer = true
+        }
     }
 
     var body: some View {
@@ -422,7 +493,7 @@ struct MiniPlayerView: View {
                     ZStack(alignment: .leading) {
                         // Track
                         Rectangle()
-                            .fill(Color.white.opacity(0.08))
+                            .fill(Color.sapphoTrack)
                             .frame(height: 3)
                             .frame(maxHeight: .infinity, alignment: .center)
                         // Animated gradient fill
@@ -481,159 +552,161 @@ struct MiniPlayerView: View {
                 }
                 .frame(height: 20)
                 .padding(.horizontal, 8)
-                .accessibilityLabel("Playback position")
-                .accessibilityValue("\(Int(progressPercent * 100)) percent")
+                .playbackPositionAccessibility(
+                    label: showChapterProgress && audioPlayer.currentChapter != nil ? "Chapter position" : "Playback position",
+                    position: (audioPlayer.steppedPosition ?? audioPlayer.position) - barStart,
+                    duration: barDuration
+                ) { forward in
+                    audioPlayer.stepPosition(forward: forward, start: barStart, length: barDuration)
+                }
 
                 // Main content
-                HStack(spacing: 10) {
-                    // Cover art
-                    CoverImage(audiobookId: audiobook.id, cornerRadius: 8)
-                        .frame(width: 56, height: 56)
-                        .shadow(color: (audioPlayer.isPlaying ? Color.sapphoPlayingGreen : Color.sapphoPrimaryLight).opacity(0.4), radius: 8)
-                        .scaleEffect(audioPlayer.isPlaying && coverPulsing ? 1.04 : 1.0)
+                AdaptiveStack(spacing: 10) {
+                    HStack(spacing: 10) {
+                        // Cover art
+                        CoverImage(audiobookId: audiobook.id, cornerRadius: 8)
+                            .frame(width: 56, height: 56)
+                            .shadow(color: (audioPlayer.isPlaying ? Color.sapphoPlayingGreen : Color.sapphoPrimaryLight).opacity(0.4), radius: 8)
+                            .scaleEffect(audioPlayer.isPlaying && coverPulsing ? 1.04 : 1.0)
 
-                    // Title + Author + Chapter
-                    VStack(alignment: .leading, spacing: 2) {
-                        // Marquee title when playing, static when paused
-                        if audioPlayer.isPlaying {
-                            MarqueeText(text: audiobook.title, font: .sapphoCaptionSemibold)
-                                .foregroundColor(.white)
-                        } else {
-                            Text(audiobook.title)
-                                .font(.sapphoCaptionSemibold)
-                                .foregroundColor(.white)
+                        // Title + Author + Chapter
+                        VStack(alignment: .leading, spacing: 2) {
+                            // Marquee title when playing, static when paused
+                            if audioPlayer.isPlaying {
+                                MarqueeText(text: audiobook.title, font: .sapphoCaptionSemibold)
+                                    .foregroundColor(.white)
+                            } else {
+                                Text(audiobook.title)
+                                    .font(.sapphoCaptionSemibold)
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                            }
+
+                            Text(audiobook.author ?? "Unknown Author")
+                                .font(.sapphoSmall)
+                                .foregroundColor(.sapphoTextMuted)
                                 .lineLimit(1)
+
+                            // Chapter name (if available)
+                            if let chapter = audioPlayer.currentChapter, let chapterTitle = chapter.ownTitle {
+                                Text(chapterTitle)
+                                    .font(.sapphoTiny)
+                                    .foregroundColor(Color.sapphoPrimaryLight.opacity(0.8))
+                                    .lineLimit(1)
+                            } else {
+                                MiniPlayerTimeDisplay(
+                                    position: audioPlayer.position,
+                                    duration: audioPlayer.duration,
+                                    isPlaying: audioPlayer.isPlaying,
+                                    showChapterProgress: showChapterProgress,
+                                    currentChapter: audioPlayer.currentChapter
+                                )
+                            }
+                        }
+                        // Fill the gap up to the buttons. A paused title is plain
+                        // Text sized to its words; only the playing marquee
+                        // stretched, so the gap was dead while paused.
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.trailing, 4)
+                    }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(SpokenText.nowPlaying(title: audiobook.title, author: audiobook.author))
+                    .accessibilityValue(SpokenText.playbackState(
+                        isPlaying: audioPlayer.isPlaying,
+                        isBuffering: audioPlayer.isBuffering,
+                        chapter: audioPlayer.currentChapterTitle
+                    ))
+                    .accessibilityHint("Opens the player")
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { openFullPlayer() }
+                    .accessibilityFocused(isFocused)
+
+                    HStack(spacing: 10) {
+                        // Skip backward
+                        Button {
+                            audioPlayer.skipBackward(seconds: 10)
+                        } label: {
+                            Image(systemName: "gobackward.10")
+                                .font(.sapphoIconTiny)
+                                .foregroundColor(.sapphoTextMuted)
+                                .frame(width: 36, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .frame(width: 36, height: 36)
+                        .accessibilityLabel("Skip back 10 seconds")
+
+                        // Play/Pause
+                        Button {
+                            audioPlayer.togglePlayPause()
+                        } label: {
+                            ZStack {
+                                Circle()
+                                    .fill(playButtonColor)
+                                    .frame(width: 52, height: 52)
+                                    .scaleEffect(audioPlayer.isPlaying ? (playButtonGlowing ? 1.08 : 1.0) : 1.0)
+                                    .shadow(color: playButtonColor.opacity(audioPlayer.isPlaying ? (playButtonGlowing ? 0.6 : 0.2) : 0), radius: audioPlayer.isPlaying ? 12 : 0)
+                                Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
+                                    .font(.sapphoIconMedium)
+                                    .foregroundColor(.white)
+                            }
+                            .animation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true), value: playButtonGlowing)
+                        }
+                        .frame(width: 52, height: 52)
+                        .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
+                        .accessibilityValue(audioPlayer.isPlaying ? "Playing" : "Paused")
+                        .accessibilityAddTraits(audioPlayer.isPlaying ? [] : .startsMediaSession)
+                        .onChange(of: audioPlayer.isPlaying) { _, isPlaying in
+                            playButtonGlowing = isPlaying && !reduceMotion
+                        }
+                        .onAppear {
+                            if audioPlayer.isPlaying && !reduceMotion {
+                                playButtonGlowing = true
+                            }
                         }
 
-                        Text(audiobook.author ?? "Unknown Author")
-                            .font(.sapphoSmall)
-                            .foregroundColor(.sapphoTextMuted)
-                            .lineLimit(1)
-
-                        // Chapter name (if available)
-                        if let chapter = audioPlayer.currentChapter, let chapterTitle = chapter.title {
-                            Text(chapterTitle)
-                                .font(.sapphoTiny)
-                                .foregroundColor(Color.sapphoPrimaryLight.opacity(0.8))
-                                .lineLimit(1)
-                        } else {
-                            MiniPlayerTimeDisplay(
-                                position: audioPlayer.position,
-                                duration: audioPlayer.duration,
-                                isPlaying: audioPlayer.isPlaying,
-                                showChapterProgress: showChapterProgress,
-                                currentChapter: audioPlayer.currentChapter
-                            )
+                        // Skip forward
+                        Button {
+                            audioPlayer.skipForward(seconds: 10)
+                        } label: {
+                            Image(systemName: "goforward.10")
+                                .font(.sapphoIconTiny)
+                                .foregroundColor(.sapphoTextMuted)
+                                .frame(width: 36, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .frame(width: 36, height: 36)
+                        .accessibilityLabel("Skip forward 10 seconds")
                     }
-                    // Fill the gap up to the buttons. A paused title is plain
-                    // Text sized to its words; only the playing marquee
-                    // stretched, so the gap was dead while paused.
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.trailing, 4)
-
-                    // Skip backward
-                    Button {
-                        audioPlayer.skipBackward(seconds: 10)
-                    } label: {
-                        Image(systemName: "gobackward.10")
-                            .font(.sapphoIconTiny)
-                            .foregroundColor(.sapphoTextMuted)
-                    }
-                    .frame(width: 36, height: 36)
-                    .accessibilityLabel("Skip back 10 seconds")
-
-                    // Play/Pause
-                    Button {
-                        audioPlayer.togglePlayPause()
-                    } label: {
-                        ZStack {
-                            Circle()
-                                .fill(playButtonColor)
-                                .frame(width: 52, height: 52)
-                                .scaleEffect(audioPlayer.isPlaying ? (playButtonGlowing ? 1.08 : 1.0) : 1.0)
-                                .shadow(color: playButtonColor.opacity(audioPlayer.isPlaying ? (playButtonGlowing ? 0.6 : 0.2) : 0), radius: audioPlayer.isPlaying ? 12 : 0)
-                            Image(systemName: audioPlayer.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.sapphoIconMedium)
-                                .foregroundColor(.white)
-                        }
-                        .animation(.easeInOut(duration: 3.0).repeatForever(autoreverses: true), value: playButtonGlowing)
-                    }
-                    .frame(width: 52, height: 52)
-                    .accessibilityLabel(audioPlayer.isPlaying ? "Pause" : "Play")
-                    .accessibilityHint(audioPlayer.isPlaying ? "Double tap to pause playback" : "Double tap to resume playback")
-                    .onChange(of: audioPlayer.isPlaying) { _, isPlaying in
-                        playButtonGlowing = isPlaying
-                    }
-                    .onAppear {
-                        if audioPlayer.isPlaying {
-                            playButtonGlowing = true
-                        }
-                    }
-
-                    // Skip forward
-                    Button {
-                        audioPlayer.skipForward(seconds: 10)
-                    } label: {
-                        Image(systemName: "goforward.10")
-                            .font(.sapphoIconTiny)
-                            .foregroundColor(.sapphoTextMuted)
-                    }
-                    .frame(width: 36, height: 36)
-                    .accessibilityLabel("Skip forward 10 seconds")
+                    .frame(maxWidth: isAccessibilitySize ? .infinity : nil)
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 // The whole row opens the full player, playing or paused;
                 // the skip and play buttons keep their own taps.
                 .contentShape(Rectangle())
-                .onTapGesture {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
-                        audioPlayer.showFullPlayer = true
-                    }
-                }
+                .onTapGesture { openFullPlayer() }
             }
             .background(Color.sapphoSurfaceElevated)
             .animation(.easeInOut(duration: 0.3), value: audioPlayer.isPlaying)
             .onChange(of: audioPlayer.isPlaying) { _, playing in
-                if playing {
-                    withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
-                        coverPulsing = true
-                    }
-                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
-                        gradientPhase = 1.5
-                    }
-                } else {
-                    withAnimation(.easeInOut(duration: 0.3)) {
-                        coverPulsing = false
-                        gradientPhase = 0
-                    }
-                }
+                if playing { startPulsing() } else { stopPulsing() }
             }
             .onAppear {
-                if audioPlayer.isPlaying {
-                    withAnimation(.easeInOut(duration: 2.5).repeatForever(autoreverses: true)) {
-                        coverPulsing = true
-                    }
-                    withAnimation(.linear(duration: 2.0).repeatForever(autoreverses: false)) {
-                        gradientPhase = 1.5
-                    }
-                }
+                if audioPlayer.isPlaying { startPulsing() }
+            }
+            .onChange(of: reduceMotion) { _, reduced in
+                if reduced { stopPulsing() } else if audioPlayer.isPlaying { startPulsing() }
+                playButtonGlowing = audioPlayer.isPlaying && !reduced
             }
             .gesture(
                 DragGesture(minimumDistance: 30, coordinateSpace: .local)
                     .onEnded { value in
                         // Swipe up to open full player
-                        if value.translation.height < -50 {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.86)) {
-                                audioPlayer.showFullPlayer = true
-                            }
-                        }
+                        if value.translation.height < -50 { openFullPlayer() }
                     }
             )
             .accessibilityElement(children: .contain)
-            .accessibilityLabel("Now playing: \(audiobook.title) by \(audiobook.author ?? "Unknown Author")")
-            .accessibilityHint("Swipe up or double tap to open full player")
+            .accessibilityLabel("Mini player")
         }
     }
 }
@@ -641,15 +714,17 @@ struct MiniPlayerView: View {
 // MARK: - Marquee Text
 struct MarqueeText: View {
     let text: String
-    let font: Font
-    var height: CGFloat = 18
+    let font: SapphoFont
+    /// Follows the text size, as the text does.
+    @ScaledMetric(relativeTo: .footnote) private var height: CGFloat = 18
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var offset: CGFloat = 0
     @State private var textWidth: CGFloat = 0
     @State private var containerWidth: CGFloat = 0
     @State private var animationId = UUID()
 
-    private var needsScroll: Bool { textWidth > containerWidth && containerWidth > 0 }
+    private var needsScroll: Bool { !reduceMotion && textWidth > containerWidth && containerWidth > 0 }
 
     var body: some View {
         GeometryReader { geo in
@@ -685,6 +760,9 @@ struct MarqueeText: View {
             .onChange(of: textWidth) { _, _ in
                 restartIfNeeded()
             }
+            .onChange(of: reduceMotion) { _, _ in
+                restartIfNeeded()
+            }
         }
         .frame(height: height)
         .clipped()
@@ -696,6 +774,9 @@ struct MarqueeText: View {
                         .onAppear { textWidth = textGeo.size.width }
                         .onChange(of: text) { _, _ in
                             textWidth = textGeo.size.width
+                        }
+                        .onChange(of: textGeo.size.width) { _, width in
+                            textWidth = width
                         }
                 })
         )

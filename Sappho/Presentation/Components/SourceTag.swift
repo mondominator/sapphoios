@@ -28,15 +28,17 @@ struct SourceTag: View {
                 .font(style == .detail ? .sapphoTiny : .sapphoMicro)
             Text(text)
                 .font(style == .detail ? .sapphoSmallMedium : .sapphoTinySemibold)
-                .lineLimit(1)
+                .adaptiveLineLimit(1)
                 .truncationMode(.tail)
         }
-        .foregroundColor(style == .overlay ? .white.opacity(0.9) : .sapphoTextMedium)
+        .foregroundColor(style == .overlay ? Color.white.faint(0.9) : .sapphoTextMedium)
         .padding(.horizontal, style == .detail ? 10 : 6)
         .padding(.vertical, style == .detail ? 4 : 2)
         .background(
             Capsule().fill(style == .overlay ? Color.black.opacity(0.6) : Color.sapphoSurfaceElevated)
         )
+        // On a cover there is only so much room.
+        .dynamicTypeSize(...(style == .overlay ? DynamicTypeSize.xxxLarge : .accessibility5))
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isOffline ? "From \(source.name)'s library, offline" : "From \(source.name)'s library")
     }
@@ -49,12 +51,6 @@ extension Audiobook {
         if let source {
             SourceTag(source: source, isOffline: !isAvailable, style: style)
         }
-    }
-
-    /// Appended to a card's combined accessibility label.
-    var sourceAccessibilitySuffix: String {
-        guard let source else { return "" }
-        return isAvailable ? ", from \(source.name)'s library" : ", from \(source.name)'s library, offline"
     }
 }
 

@@ -23,10 +23,9 @@ final class MiniPlayerTapTests: XCTestCase {
             .withOffset(CGVector(dx: -40, dy: 0))
             .tap()
 
-        // The full player is always in the view tree, parked off screen,
-        // so "exists" proves nothing; it has to be on screen and hittable.
+        // It slides in, so it has to be on screen and hittable.
         let minimize = app.buttons["Minimize player"].firstMatch
-        let onScreen = expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: minimize)
+        let onScreen = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: minimize)
         XCTAssertEqual(XCTWaiter.wait(for: [onScreen], timeout: 5), .completed,
                        "tapping the paused mini player did not open the full player")
     }

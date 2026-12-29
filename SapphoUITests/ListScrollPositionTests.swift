@@ -8,8 +8,16 @@ final class ListScrollPositionTests: XCTestCase {
         continueAfterFailure = false
     }
 
+    private let app = XCUIApplication()
+
+    /// A row is one button that says everything on it, starting with the name.
+    private func row(_ start: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
+
+    private func author(_ name: String) -> XCUIElement { row("\(name), 1 book") }
+
     func testBackFromAuthorKeepsAuthorsScrollPosition() {
-        let app = XCUIApplication()
         app.launchArguments = ["-uiTestLibraryFixture"]
         app.launch()
 
@@ -21,19 +29,19 @@ final class ListScrollPositionTests: XCTestCase {
         XCTAssertTrue(authorsCard.waitForExistence(timeout: 5), "Authors card not shown")
         authorsCard.tap()
 
-        XCTAssertTrue(app.staticTexts["Author 01"].waitForExistence(timeout: 5), "authors not loaded")
+        XCTAssertTrue(author("Author 01").waitForExistence(timeout: 5), "authors not loaded")
 
         // Scroll until an author well down the list is on screen.
         // Lazy rows don't exist until scrolled near, and isHittable on a
         // missing element kills the runner, so check exists first.
-        let target = app.staticTexts["Author 30"]
+        let target = author("Author 30")
         for _ in 0..<15 where !(target.exists && target.isHittable) {
             app.swipeUp()
         }
         XCTAssertTrue(target.exists && target.isHittable, "could not scroll to Author 30")
 
         // A tap on a list that is still moving only stops it, so tap again then.
-        let book = app.staticTexts["Book by Author 30"]
+        let book = row("Book by Author 30, by Author 30")
         target.tap()
         if !book.waitForExistence(timeout: 5), target.exists, target.isHittable { target.tap() }
         XCTAssertTrue(book.waitForExistence(timeout: 15), "author's books not shown")
@@ -42,12 +50,12 @@ final class ListScrollPositionTests: XCTestCase {
 
         // Back on Authors: still scrolled. The old reload put the top of the
         // list back on screen within a moment, so watch for that.
-        XCTAssertTrue(app.staticTexts["Author 30"].waitForExistence(timeout: 5), "not back on Authors")
+        XCTAssertTrue(author("Author 30").waitForExistence(timeout: 5), "not back on Authors")
         let jumpedToTop = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"),
-                                      evaluatedWith: app.staticTexts["Author 01"])
+                                      evaluatedWith: author("Author 01"))
         XCTAssertEqual(XCTWaiter.wait(for: [jumpedToTop], timeout: 3), .timedOut,
                        "Authors list jumped back to the top")
-        let kept = app.staticTexts["Author 30"]
+        let kept = author("Author 30")
         XCTAssertTrue(kept.exists && kept.isHittable, "Authors list did not keep its scroll position")
     }
 }

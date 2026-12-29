@@ -11,11 +11,11 @@ struct WrapBannerView: View {
             Button(action: onOpen) {
                 HStack(spacing: 14) {
                     Image(systemName: "sparkles")
-                        .font(.system(size: 22, weight: .semibold))
+                        .font(.sappho(22, weight: .semibold))
                         .foregroundColor(WrapTheme.purple.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Your \(String(wrap.year)), wrapped")
-                            .font(.system(size: 17, weight: .bold))
+                            .font(.sappho(17, weight: .bold))
                             .foregroundColor(WrapTheme.purple.text)
                         Text("See your year in listening")
                             .font(.sapphoCaption)
@@ -33,12 +33,12 @@ struct WrapBannerView: View {
 
             Button(action: onDismiss) {
                 Image(systemName: "xmark")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.sappho(14, weight: .semibold))
                     .foregroundColor(WrapTheme.purple.secondary)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel("Hide")
+            .accessibilityLabel("Hide your \(String(wrap.year)) banner")
             .padding(.trailing, 4)
         }
         .background(RoundedRectangle(cornerRadius: 14).fill(WrapTheme.purple.background))
@@ -55,14 +55,15 @@ struct WrapProfileRow: View {
         Button(action: onOpen) {
             HStack(spacing: 12) {
                 Image(systemName: "sparkles")
-                    .font(.system(size: 18, weight: .semibold))
+                    .font(.sappho(18, weight: .semibold))
                     .foregroundColor(WrapTheme.purple.secondary)
                 Text("Your \(String(wrap.year)), wrapped")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.sappho(16, weight: .semibold))
                     .foregroundColor(WrapTheme.purple.text)
+                    .multilineTextAlignment(.leading)
                 Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.sappho(13, weight: .semibold))
                     .foregroundColor(WrapTheme.purple.secondary)
             }
             .padding(.horizontal, 16)
@@ -71,6 +72,8 @@ struct WrapProfileRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("Your \(String(wrap.year)), wrapped")
+        .accessibilityHint("Opens your year in listening")
         .padding(.horizontal, 16)
     }
 }

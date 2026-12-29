@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NotificationPanel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sapphoAPI) private var api
     @Environment(\.dismiss) private var dismiss
     @Environment(PhoneNotifications.self) private var phoneNotifications
@@ -23,11 +24,13 @@ struct NotificationPanel: View {
                 if isLoading {
                     ProgressView()
                         .tint(.sapphoPrimary)
+                        .accessibilityLabel("Loading")
                 } else if let errorMessage {
                     VStack(spacing: 12) {
                         Image(systemName: "exclamationmark.triangle")
                             .font(.sapphoIconXLarge)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
                         Text(errorMessage)
                             .font(.subheadline)
                             .foregroundColor(.sapphoTextMuted)
@@ -38,13 +41,16 @@ struct NotificationPanel: View {
                         .foregroundColor(.sapphoPrimary)
                     }
                     .padding()
+                    .announces(errorMessage)
                 } else if notifications.isEmpty {
                     VStack(spacing: 12) {
                         Image(systemName: "bell.slash")
                             .font(.sapphoIconXLarge)
                             .foregroundColor(.sapphoTextMuted)
+                            .accessibilityHidden(true)
                         Text("No notifications yet")
                             .font(.headline)
+                            .accessibilityAddTraits(.isHeader)
                             .foregroundColor(.white)
                         Text("You'll be notified when new audiobooks are added or other events occur.")
                             .font(.subheadline)
@@ -59,8 +65,14 @@ struct NotificationPanel: View {
                                 notificationRow(notification)
                                     .contentShape(Rectangle())
                                     .onTapGesture { tap(notification) }
-                                    .accessibilityElement(children: .combine)
+                                    .spoken(as: SpokenText.join([
+                                        notification.title,
+                                        notification.message,
+                                        spokenDate(from: notification.createdAt),
+                                    ]))
+                                    .accessibilityValue(notification.isUnread ? "Unread" : "")
                                     .accessibilityAddTraits(.isButton)
+                                    .accessibilityAction { tap(notification) }
 
                                 Divider()
                                     .background(Color.white.opacity(0.06))
@@ -75,6 +87,16 @@ struct NotificationPanel: View {
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
+                if typeSize > .large {
+                    // The bar's own title would be cut off between the buttons.
+                    ToolbarItem(placement: .principal) {
+                        Text("Notifications")
+                            .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") {
                         dismiss()
@@ -122,16 +144,16 @@ struct NotificationPanel: View {
                     .font(.subheadline)
                     .fontWeight(notification.isUnread ? .semibold : .regular)
                     .foregroundColor(.white)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
                 Text(notification.message)
                     .font(.caption)
                     .foregroundColor(.sapphoTextMuted)
-                    .lineLimit(3)
+                    .adaptiveLineLimit(3)
 
                 Text(relativeDate(from: notification.createdAt))
                     .font(.caption2)
-                    .foregroundColor(.sapphoTextMuted.opacity(0.7))
+                    .foregroundColor(Color.sapphoTextMuted.faint(0.7))
             }
 
             Spacer(minLength: 0)
@@ -175,6 +197,11 @@ struct NotificationPanel: View {
         default:
             return .sapphoPrimary
         }
+    }
+
+    private func spokenDate(from dateString: String) -> String {
+        guard let parsed = ProgressReconciler.parseServerTimestamp(dateString) else { return dateString }
+        return SpokenText.ago(Date().timeIntervalSince(parsed)) ?? relativeDate(from: dateString)
     }
 
     private func relativeDate(from dateString: String) -> String {
@@ -247,6 +274,7 @@ struct NotificationPanel: View {
                 notifications = updated
             }
             onMarkedRead()
+            VoiceOver.announce("All notifications marked as read")
         } catch {
             // Silently fail
         }

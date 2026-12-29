@@ -23,12 +23,14 @@ struct WishlistLineSheet: View {
             Form {
                 Section {
                     TextField("Book or author", text: $text, axis: .vertical)
+                        .accessibilityLabel("Book or author")
                         .focused($isFocused)
                 } footer: {
                     if let error {
                         Text(error)
                             .font(.sapphoDetail)
                             .foregroundColor(.sapphoError)
+                            .announces(error)
                     }
                 }
             }

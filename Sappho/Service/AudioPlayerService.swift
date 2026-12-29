@@ -29,6 +29,10 @@ class AudioPlayerService: NSObject {
     var isPlaying: Bool = false
     var position: TimeInterval = 0
     var duration: TimeInterval = 0
+    /// Where VoiceOver's swipes on the position are heading, until that seek
+    /// has landed.
+    private(set) var steppedPosition: TimeInterval?
+    @ObservationIgnored private var pendingSteps = 0
     var playbackSpeed: Float = 1.0
     /// Waiting for audio (a stream starting or stalled). Reflected in Now
     /// Playing so the lock screen and CarPlay don't show a running clock.
@@ -630,6 +634,7 @@ class AudioPlayerService: NSObject {
         currentAudiobook = nil
         currentChapter = nil
         isPlaying = false
+        steppedPosition = nil
         position = 0
         duration = 0
         playbackError = nil
@@ -651,6 +656,21 @@ class AudioPlayerService: NSObject {
         position = time
         updateNowPlayingInfo()
         updateCurrentChapter()
+    }
+
+    /// One VoiceOver swipe on the position of the book, or of the chapter that
+    /// starts at `start`. Quick swipes add up: each starts where the last one
+    /// is heading and not where the player still is.
+    func stepPosition(forward: Bool, start: TimeInterval = 0, length: TimeInterval) {
+        let current = steppedPosition ?? position
+        guard let target = SpokenText.seekTarget(from: current - start, duration: length, forward: forward) else { return }
+        steppedPosition = start + target
+        pendingSteps += 1
+        Task {
+            await seek(to: start + target)
+            pendingSteps -= 1
+            if pendingSteps == 0 { steppedPosition = nil }
+        }
     }
 
     func skipForward(seconds: TimeInterval = 30) {
@@ -849,6 +869,11 @@ class AudioPlayerService: NSObject {
             player?.removeTimeObserver(observer)
             timeObserver = nil
         }
+    }
+
+    /// What to call the current chapter, also when it has no title.
+    var currentChapterTitle: String? {
+        currentChapter.map { (currentAudiobook?.chapters ?? []).title(of: $0) }
     }
 
     private func updateCurrentChapter() {

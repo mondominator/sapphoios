@@ -38,8 +38,8 @@ struct UploadView: View {
                         }
                         .foregroundColor(.white)
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
-                        .background(Color.sapphoPrimary)
+                        .adaptiveHeight(44)
+                        .background(Color.sapphoPrimaryFill)
                         .cornerRadius(8)
                     }
 
@@ -50,10 +50,15 @@ struct UploadView: View {
                                 .font(.sapphoBody)
                                 .foregroundColor(.sapphoSuccess)
                             Spacer()
-                            Button("Clear") {
+                            Button {
                                 selectedFiles = []
+                            } label: {
+                                Text("Clear")
+                                    .font(.sapphoSmall)
+                                    .growTapArea(10, 15)
                             }
-                            .font(.sapphoSmall)
+                            .trimTapArea(10, 15)
+                            .accessibilityLabel("Clear selected files")
                             .foregroundColor(.sapphoError)
                         }
 
@@ -62,10 +67,11 @@ struct UploadView: View {
                                 Image(systemName: "music.note")
                                     .font(.sapphoDetail)
                                     .foregroundColor(.sapphoTextMuted)
+                                    .accessibilityHidden(true)
                                 Text(url.lastPathComponent)
                                     .font(.sapphoSmall)
                                     .foregroundColor(.sapphoTextHigh)
-                                    .lineLimit(1)
+                                    .adaptiveLineLimit(1)
                             }
                         }
 
@@ -94,6 +100,7 @@ struct UploadView: View {
                         VStack(spacing: 8) {
                             ProgressView(value: uploadProgress)
                                 .tint(.sapphoPrimary)
+                                .accessibilityHidden(true)
                             Text("Uploading... \(Int(uploadProgress * 100))%")
                                 .font(.sapphoSmall)
                                 .foregroundColor(.sapphoTextMuted)
@@ -105,6 +112,7 @@ struct UploadView: View {
                         HStack(spacing: 8) {
                             Image(systemName: "checkmark.circle.fill")
                                 .foregroundColor(.sapphoSuccess)
+                                .accessibilityHidden(true)
                             Text(result)
                                 .font(.sapphoBody)
                                 .foregroundColor(.sapphoSuccess)
@@ -113,12 +121,14 @@ struct UploadView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.sapphoSuccess.opacity(0.1))
                         .cornerRadius(8)
+                        .announces(result)
                     }
 
                     if let error = uploadError {
                         HStack(spacing: 8) {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundColor(.sapphoError)
+                                .accessibilityHidden(true)
                             Text(error)
                                 .font(.sapphoBody)
                                 .foregroundColor(.sapphoError)
@@ -127,6 +137,7 @@ struct UploadView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(Color.sapphoError.opacity(0.1))
                         .cornerRadius(8)
+                        .announces(error)
                     }
                 }
                 .padding(16)
@@ -195,10 +206,12 @@ struct UploadTextField: View {
             Text(label)
                 .font(.sapphoSmall)
                 .foregroundColor(.sapphoTextMuted)
+                .accessibilityHidden(true)
             TextField("", text: $text)
+                .accessibilityLabel(label)
                 .font(.sapphoBody)
                 .foregroundColor(.sapphoTextHigh)
-                .padding(10)
+                .fieldPadding(10)
                 .background(Color.sapphoSurface)
                 .cornerRadius(8)
                 .overlay(

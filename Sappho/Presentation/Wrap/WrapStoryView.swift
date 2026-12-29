@@ -43,6 +43,7 @@ struct WrapStoryView: View {
 
     @Environment(\.sapphoAPI) private var api
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     @State private var index = 0
     @State private var progress: Double = 0
@@ -61,13 +62,16 @@ struct WrapStoryView: View {
     var body: some View {
         GeometryReader { geo in
             ZStack(alignment: .top) {
-                stage(width: geo.size.width)
+                stage(size: geo.size)
                 chrome
             }
             .background(theme(for: card).background.ignoresSafeArea())
             .offset(y: dragOffset)
         }
         .statusBarHidden()
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isModal)
+        .accessibilityAction(.escape, onClose)
         .task { await loadTopCover() }
         .task {
             while !Task.isCancelled {
@@ -79,11 +83,34 @@ struct WrapStoryView: View {
 
     // MARK: Layout
 
-    private func stage(width: CGFloat) -> some View {
+    @ViewBuilder
+    private func stage(size: CGSize) -> some View {
+        if typeSize.isAccessibilitySize {
+            // Text this large may not fit: the card scrolls and waits. The
+            // swipe down that closes the story would be a scroll here.
+            ScrollView {
+                cardView
+                    .frame(minHeight: size.height)
+                    .contentShape(Rectangle())
+                    .gesture(SpatialTapGesture().onEnded { tap in
+                        if tap.location.x < size.width / 2 { goPrevious() } else { goNext() }
+                    })
+            }
+            .id(index)
+        } else {
+            pressableStage(width: size.width)
+        }
+    }
+
+    private var cardView: some View {
+        WrapCardView(card: card, wrap: wrap, theme: theme(for: card), topCover: topCover)
+    }
+
+    private func pressableStage(width: CGFloat) -> some View {
         let theme = theme(for: card)
         return ZStack {
             theme.background.ignoresSafeArea()
-            WrapCardView(card: card, wrap: wrap, theme: theme, topCover: topCover)
+            cardView
                 .id(index)
                 .transition(.opacity)
         }
@@ -110,14 +137,23 @@ struct WrapStoryView: View {
                     .frame(height: 3)
                 }
             }
-            .accessibilityHidden(true)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Card")
+            .accessibilityValue("\(index + 1) of \(cards.count)")
+            .accessibilityAdjustableAction { direction in
+                switch direction {
+                case .increment: goNext()
+                case .decrement: goPrevious()
+                @unknown default: break
+                }
+            }
             .padding(.top, 8)
 
             HStack {
                 Spacer()
                 Button(action: onClose) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 18, weight: .semibold))
+                        .font(.sappho(18, weight: .semibold, maxScale: 1.6))
                         .foregroundColor(theme.text)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -183,8 +219,9 @@ struct WrapStoryView: View {
     }
 
     private func advanceClock() {
-        // Paused while held, and under VoiceOver (it reads at its own pace).
-        guard !isHolding, !UIAccessibility.isVoiceOverRunning, progress < 1 else { return }
+        // Paused while held, with very large text, and under VoiceOver (it
+        // reads at its own pace).
+        guard !isHolding, !typeSize.isAccessibilitySize, !UIAccessibility.isVoiceOverRunning, progress < 1 else { return }
         progress = min(1, progress + Self.tick / Self.secondsPerCard)
         if progress >= 1, index < cards.count - 1 { goNext() }
     }
@@ -261,10 +298,10 @@ private extension View {
 // MARK: - Cards
 
 private enum WrapType {
-    static func big(_ size: CGFloat = 56) -> Font { .system(size: size, weight: .heavy) }
-    static let lead = Font.system(size: 24, weight: .semibold)
-    static let body = Font.system(size: 20, weight: .medium)
-    static let label = Font.system(size: 15, weight: .semibold)
+    static func big(_ size: CGFloat = 56) -> SapphoFont { .sappho(size, weight: .heavy, maxScale: 1.2) }
+    static let lead = SapphoFont.sappho(24, weight: .semibold)
+    static let body = SapphoFont.sappho(20, weight: .medium)
+    static let label = SapphoFont.sappho(15, weight: .semibold)
 }
 
 struct WrapCardView: View {
@@ -272,6 +309,7 @@ struct WrapCardView: View {
     let wrap: Wrap
     let theme: WrapTheme
     let topCover: UIImage?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         Group {
@@ -296,7 +334,7 @@ struct WrapCardView: View {
     private func big(_ text: String, size: CGFloat = 56) -> some View {
         Text(text)
             .font(WrapType.big(size))
-            .lineLimit(2)
+            .adaptiveLineLimit(2)
             .minimumScaleFactor(0.5)
     }
 
@@ -320,7 +358,7 @@ struct WrapCardView: View {
             label("Sappho").entrance(0)
             Text("Your \(String(wrap.year)), wrapped")
                 .font(WrapType.big(52))
-                .lineLimit(3)
+                .adaptiveLineLimit(3)
                 .minimumScaleFactor(0.6)
                 .entrance(1)
             if let since = wrap.since.flatMap({ WrapFormat.monthDay($0) }) {
@@ -365,7 +403,7 @@ struct WrapCardView: View {
                     Text("\(longest.title), \(WrapFormat.shortHours(longest.durationSeconds))")
                         .font(WrapType.body)
                         .foregroundColor(theme.secondary)
-                        .lineLimit(3)
+                        .adaptiveLineLimit(3)
                 }
                 .padding(.top, 20)
                 .entrance(3)
@@ -389,16 +427,18 @@ struct WrapCardView: View {
                         .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
+                // In a scroll view it has no height of its own.
+                .frame(height: typeSize.isAccessibilitySize ? 200 : nil)
                 .frame(maxHeight: 300)
                 .entrance(1)
                 .accessibilityHidden(true)
                 Text(book.title)
-                    .font(.system(size: 30, weight: .heavy))
-                    .lineLimit(3)
+                    .font(.sappho(30, weight: .heavy))
+                    .adaptiveLineLimit(3)
                     .minimumScaleFactor(0.7)
                     .entrance(2)
                 secondary([book.author, WrapFormat.hours(book.seconds)].compactMap { $0 }.joined(separator: " · "))
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
                     .entrance(3)
                 Spacer(minLength: 0)
             }
@@ -411,25 +451,25 @@ struct WrapCardView: View {
         VStack(alignment: .leading, spacing: 18) {
             Spacer(minLength: 0)
             Text("Your top \(wrap.topBooks.count)")
-                .font(.system(size: 40, weight: .heavy))
+                .font(.sappho(40, weight: .heavy))
                 .entrance(0)
             ForEach(Array(wrap.topBooks.enumerated()), id: \.element.id) { rank, book in
-                HStack(spacing: 14) {
+                AdaptiveStack(spacing: 14) {
                     Text("\(rank + 1)")
-                        .font(.system(size: 26, weight: .heavy))
+                        .font(.sappho(26, weight: .heavy))
                         .monospacedDigit()
-                        .frame(width: 26, alignment: .leading)
+                        .frame(minWidth: 26, alignment: .leading)
                     CoverImage(audiobookId: book.id, cornerRadius: 6, contentMode: .fill)
                         .frame(width: 56, height: 56)
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(book.title)
-                            .font(.system(size: 17, weight: .semibold))
-                            .lineLimit(2)
+                            .font(.sappho(17, weight: .semibold))
+                            .adaptiveLineLimit(2)
                         Text([book.author, WrapFormat.shortHours(book.seconds)].compactMap { $0 }.joined(separator: " · "))
-                            .font(.system(size: 14, weight: .medium))
+                            .font(.sappho(14, weight: .medium))
                             .foregroundColor(theme.secondary)
-                            .lineLimit(1)
+                            .adaptiveLineLimit(1)
                     }
                     Spacer(minLength: 0)
                 }
@@ -447,7 +487,7 @@ struct WrapCardView: View {
             if let author = wrap.topAuthor {
                 VStack(alignment: .leading, spacing: 8) {
                     label("Top author")
-                    big(author.name, size: 44).lineLimit(3)
+                    big(author.name, size: 44).adaptiveLineLimit(3)
                     secondary("\(WrapFormat.hours(author.seconds)) across \(WrapFormat.books(author.bookCount))")
                 }
                 .accessibilityElement(children: .combine)
@@ -459,7 +499,7 @@ struct WrapCardView: View {
             if let genre = wrap.topGenre {
                 VStack(alignment: .leading, spacing: 8) {
                     label("Top genre")
-                    big(genre.name, size: 44).lineLimit(3)
+                    big(genre.name, size: 44).adaptiveLineLimit(3)
                     secondary(WrapFormat.hours(genre.seconds))
                 }
                 .accessibilityElement(children: .combine)
@@ -501,7 +541,7 @@ struct WrapCardView: View {
     private func stat(_ title: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             label(title)
-            Text(value).font(.system(size: 30, weight: .bold))
+            Text(value).font(.sappho(30, weight: .bold))
         }
         .padding(.top, 8)
         .accessibilityElement(children: .combine)
@@ -518,17 +558,19 @@ struct WrapSummaryCard: View {
     let forExport: Bool
 
     @State private var shareImage: Image?
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Spacer(minLength: 0)
             Text("My \(String(wrap.year)) on Sappho")
-                .font(.system(size: 34, weight: .heavy))
-                .lineLimit(2)
+                .font(.sappho(34, weight: .heavy))
+                .adaptiveLineLimit(2)
                 .minimumScaleFactor(0.7)
                 .padding(.bottom, 24)
 
-            LazyVGrid(columns: [GridItem(.flexible(), alignment: .topLeading), GridItem(.flexible(), alignment: .topLeading)],
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), alignment: .topLeading),
+                                     count: typeSize.isAccessibilitySize ? 1 : 2),
                       alignment: .leading, spacing: 22) {
                 tile("Listened", WrapFormat.hours(wrap.totalSeconds))
                 if wrap.booksFinished > 0 {
@@ -557,8 +599,8 @@ struct WrapSummaryCard: View {
                             .font(WrapType.label)
                             .foregroundColor(theme.secondary)
                         Text(book.title)
-                            .font(.system(size: 19, weight: .bold))
-                            .lineLimit(2)
+                            .font(.sappho(19, weight: .bold))
+                            .adaptiveLineLimit(2)
                     }
                 }
                 .accessibilityElement(children: .combine)
@@ -585,8 +627,8 @@ struct WrapSummaryCard: View {
                 .font(WrapType.label)
                 .foregroundColor(theme.secondary)
             Text(value)
-                .font(.system(size: 22, weight: .bold))
-                .lineLimit(2)
+                .font(.sappho(22, weight: .bold))
+                .adaptiveLineLimit(2)
                 .minimumScaleFactor(0.8)
         }
         .accessibilityElement(children: .combine)
@@ -598,7 +640,7 @@ struct WrapSummaryCard: View {
             ShareLink(item: shareImage,
                       preview: SharePreview("My \(String(wrap.year)) on Sappho", image: shareImage)) {
                 Label("Share", systemImage: "square.and.arrow.up")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.sappho(17, weight: .semibold))
                     .foregroundColor(theme.background)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 15)
@@ -615,6 +657,8 @@ struct WrapSummaryCard: View {
             .frame(width: 390, height: 693)
             .background(theme.background)
             .environment(\.colorScheme, .dark)
+            // The same picture for everyone.
+            .dynamicTypeSize(.large)
         let renderer = ImageRenderer(content: card)
         renderer.scale = 3
         guard let uiImage = renderer.uiImage else { return nil }

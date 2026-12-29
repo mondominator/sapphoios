@@ -108,19 +108,19 @@ struct AuthorCard: View {
                 Text(authorInfo.author)
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoTextHigh)
-                    .lineLimit(2)
+                    .adaptiveLineLimit(2)
 
                 if !seriesNames.isEmpty {
                     Text(seriesNames.joined(separator: ", "))
                         .font(.sapphoSmall)
                         .foregroundColor(.sapphoTextMuted)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                 }
 
                 Spacer().frame(height: 4)
 
                 // Stats row
-                HStack(spacing: 12) {
+                AdaptiveStack(spacing: 12, verticalSpacing: 4) {
                     // Book count
                     HStack(spacing: 4) {
                         Image(systemName: "book.closed.fill")
@@ -155,18 +155,27 @@ struct AuthorCard: View {
                 }
             }
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoDetail)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoDetail)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
         .background(
             LinearGradient(colors: gradientColors, startPoint: .leading, endPoint: .trailing)
         )
         .background(Color.sapphoSurface)
         .cornerRadius(16)
+        .spoken(as: SpokenText.author(
+            authorInfo,
+            series: seriesNames,
+            totalDuration: totalDuration,
+            completed: completedCount
+        ))
     }
 }
 

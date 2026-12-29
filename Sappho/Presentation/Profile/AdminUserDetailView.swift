@@ -8,18 +8,18 @@ struct LastListenLine: View {
     var body: some View {
         Group {
             if let activity {
-                HStack(spacing: 4) {
+                AdaptiveStack(spacing: 4) {
                     Text(activity.headline)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                         .truncationMode(.tail)
                     Text("· \(ListeningActivity.timestamp(activity.date))")
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                         .fixedSize()
                 }
                 .accessibilityElement(children: .combine)
             } else {
                 Text(ListeningActivity.summary(nil))
-                    .lineLimit(1)
+                    .adaptiveLineLimit(1)
             }
         }
         .font(.sapphoSmall)

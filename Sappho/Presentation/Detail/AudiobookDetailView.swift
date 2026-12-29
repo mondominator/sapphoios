@@ -9,6 +9,7 @@ struct AudiobookDetailView: View {
     @Environment(AudioPlayerService.self) private var audioPlayer
     @Environment(AuthRepository.self) private var authRepository
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     let audiobook: Audiobook
     var onAuthorTap: ((String) -> Void)? = nil
@@ -132,12 +133,14 @@ struct AudiobookDetailView: View {
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "pencil")
-                                .font(.system(size: 14))
+                                .font(.sappho(14))
+                                .accessibilityHidden(true)
                             Text("Edit")
-                                .font(.system(size: 14))
+                                .font(.sappho(14))
                         }
                         .foregroundColor(.sapphoPrimary)
                     }
+                    .accessibilityLabel("Edit book details")
                 }
             }
         }
@@ -147,7 +150,7 @@ struct AudiobookDetailView: View {
         .navigationDestination(isPresented: $showSeriesView) {
             FilteredBooksView(title: seriesToNavigate, filterType: .series(seriesToNavigate))
         }
-        .animation(.spring(response: 0.35, dampingFraction: 0.86), value: audioPlayer.showFullPlayer)
+        .animation(Motion.animation(.spring(response: 0.35, dampingFraction: 0.86)), value: audioPlayer.showFullPlayer)
         .sheet(isPresented: $showCollectionsSheet) {
             AddToCollectionSheet(
                 audiobookId: displayBook.id,
@@ -230,136 +233,14 @@ struct AudiobookDetailView: View {
                 }
             }
         }) {
-            VStack(spacing: 0) {
-                // Drag indicator
-                Capsule()
-                    .fill(Color.white.opacity(0.3))
-                    .frame(width: 36, height: 5)
-                    .padding(.top, 10)
-                    .padding(.bottom, 20)
-
-                // Menu items
-                VStack(spacing: 4) {
-                    if !chapters.isEmpty {
-                        moreMenuItem(
-                            icon: "list.bullet",
-                            title: "\(chapters.count) Chapters",
-                            subtitle: "Browse & jump to chapters",
-                            color: .sapphoPrimary
-                        ) {
-                            pendingSheet = .chapters
-                            showMoreMenu = false
-                        }
-                    }
-
-                    moreMenuItem(
-                        icon: "folder.badge.plus",
-                        title: "Add to Collection",
-                        subtitle: "Organize your library",
-                        color: .sapphoWarning
-                    ) {
-                        pendingSheet = .collections
-                        showMoreMenu = false
-                    }
-
-                    moreMenuItem(
-                        icon: "checkmark.circle",
-                        title: "Mark Finished",
-                        subtitle: "Mark as completed",
-                        color: .sapphoSuccess
-                    ) {
-                        showMoreMenu = false
-                        Task { await markFinished() }
-                    }
-
-                    if hasProgress {
-                        moreMenuItem(
-                            icon: "xmark.circle",
-                            title: "Clear Progress",
-                            subtitle: "Reset listening position",
-                            color: .sapphoError
-                        ) {
-                            showMoreMenu = false
-                            Task { await clearProgress() }
-                        }
-                    }
-
-                    if case .downloaded = downloadState {
-                        moreMenuItem(
-                            icon: "trash",
-                            title: "Remove Download",
-                            subtitle: "Delete the local file",
-                            color: .sapphoError
-                        ) {
-                            showMoreMenu = false
-                            showRemoveDownloadConfirm = true
-                        }
-                    }
-
-                    // Admin-only features (not for a linked server's book)
-                    if canEdit {
-                        Divider().background(Color.sapphoTextMuted.opacity(0.3)).padding(.vertical, 8)
-
-                        moreMenuItem(
-                            icon: "arrow.clockwise",
-                            title: isRefreshing ? "Refreshing..." : "Refresh Metadata",
-                            subtitle: "Re-extract from file tags",
-                            color: .sapphoPrimary
-                        ) {
-                            showMoreMenu = false
-                            Task { await refreshMetadata() }
-                        }
-
-                        moreMenuItem(
-                            icon: "arrow.triangle.swap",
-                            title: isConverting ? "Converting..." : "Convert to M4B",
-                            subtitle: "Merge into single audiobook file",
-                            color: .sapphoPrimary
-                        ) {
-                            showMoreMenu = false
-                            // Keep a handle on the polling task so it can be
-                            // cancelled if the view goes away mid-conversion.
-                            convertTask?.cancel()
-                            convertTask = Task { await convertToM4B() }
-                        }
-
-                        if !chapters.isEmpty {
-                            moreMenuItem(
-                                icon: "list.bullet.indent",
-                                title: "Edit Chapters",
-                                subtitle: "Rename chapter titles",
-                                color: .sapphoPrimary
-                            ) {
-                                pendingSheet = .editChapters
-                                showMoreMenu = false
-                            }
-                        }
-
-                        Divider().background(Color.sapphoTextMuted.opacity(0.3)).padding(.vertical, 8)
-
-                        moreMenuItem(
-                            icon: "trash",
-                            title: "Delete Audiobook",
-                            subtitle: "Remove from library",
-                            color: .sapphoError
-                        ) {
-                            showMoreMenu = false
-                            showDeleteConfirm = true
-                        }
-                    }
-
-                }
-                .padding(.horizontal, 16)
-
-                Spacer()
-            }
+            ScrollIfNeeded { moreMenu }
             .frame(maxWidth: .infinity)
             .background(Color.sapphoSurface)
-            .presentationDetents([.fraction({
+            .adaptiveDetent(.fraction({
                 let base = canEdit ? 0.75 : (chapters.isEmpty ? 0.38 : 0.45)
                 let isDownloaded: Bool = { if case .downloaded = downloadState { return true } else { return false } }()
                 return base + (isDownloaded ? 0.05 : 0.0)
-            }())])
+            }()))
             .presentationDragIndicator(.hidden)
             .presentationCornerRadius(24)
         }
@@ -389,7 +270,9 @@ struct AudiobookDetailView: View {
                     .cornerRadius(20)
                     .shadow(color: .black.opacity(0.3), radius: 10)
                     .padding(.bottom, 100)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    // VoiceOver announces it instead.
+                    .accessibilityHidden(true)
+                    .transition(Motion.transition(.move(edge: .bottom).combined(with: .opacity)))
                     .onAppear {
                         DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                             withAnimation { toastMessage = nil }
@@ -398,6 +281,135 @@ struct AudiobookDetailView: View {
             }
         }
         .animation(.easeInOut(duration: 0.3), value: toastMessage)
+        .announces(toastMessage)
+    }
+
+    // MARK: - More Menu
+    private var moreMenu: some View {
+        VStack(spacing: 0) {
+            // Drag indicator
+            Capsule()
+                .fill(Color.white.opacity(0.3))
+                .frame(width: 36, height: 5)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .accessibilityHidden(true)
+
+            // Menu items
+            VStack(spacing: 4) {
+                if !chapters.isEmpty {
+                    moreMenuItem(
+                        icon: "list.bullet",
+                        title: "\(chapters.count) Chapters",
+                        subtitle: "Browse & jump to chapters",
+                        color: .sapphoPrimary
+                    ) {
+                        pendingSheet = .chapters
+                        showMoreMenu = false
+                    }
+                }
+
+                moreMenuItem(
+                    icon: "folder.badge.plus",
+                    title: "Add to Collection",
+                    subtitle: "Organize your library",
+                    color: .sapphoWarning
+                ) {
+                    pendingSheet = .collections
+                    showMoreMenu = false
+                }
+
+                moreMenuItem(
+                    icon: "checkmark.circle",
+                    title: "Mark Finished",
+                    subtitle: "Mark as completed",
+                    color: .sapphoSuccess
+                ) {
+                    showMoreMenu = false
+                    Task { await markFinished() }
+                }
+
+                if hasProgress {
+                    moreMenuItem(
+                        icon: "xmark.circle",
+                        title: "Clear Progress",
+                        subtitle: "Reset listening position",
+                        color: .sapphoError
+                    ) {
+                        showMoreMenu = false
+                        Task { await clearProgress() }
+                    }
+                }
+
+                if case .downloaded = downloadState {
+                    moreMenuItem(
+                        icon: "trash",
+                        title: "Remove Download",
+                        subtitle: "Delete the local file",
+                        color: .sapphoError
+                    ) {
+                        showMoreMenu = false
+                        showRemoveDownloadConfirm = true
+                    }
+                }
+
+                // Admin-only features (not for a linked server's book)
+                if canEdit {
+                    Divider().background(Color.sapphoTextMuted.opacity(0.3)).padding(.vertical, 8)
+
+                    moreMenuItem(
+                        icon: "arrow.clockwise",
+                        title: isRefreshing ? "Refreshing..." : "Refresh Metadata",
+                        subtitle: "Re-extract from file tags",
+                        color: .sapphoPrimary
+                    ) {
+                        showMoreMenu = false
+                        Task { await refreshMetadata() }
+                    }
+
+                    moreMenuItem(
+                        icon: "arrow.triangle.swap",
+                        title: isConverting ? "Converting..." : "Convert to M4B",
+                        subtitle: "Merge into single audiobook file",
+                        color: .sapphoPrimary
+                    ) {
+                        showMoreMenu = false
+                        // Keep a handle on the polling task so it can be
+                        // cancelled if the view goes away mid-conversion.
+                        convertTask?.cancel()
+                        convertTask = Task { await convertToM4B() }
+                    }
+
+                    if !chapters.isEmpty {
+                        moreMenuItem(
+                            icon: "list.bullet.indent",
+                            title: "Edit Chapters",
+                            subtitle: "Rename chapter titles",
+                            color: .sapphoPrimary
+                        ) {
+                            pendingSheet = .editChapters
+                            showMoreMenu = false
+                        }
+                    }
+
+                    Divider().background(Color.sapphoTextMuted.opacity(0.3)).padding(.vertical, 8)
+
+                    moreMenuItem(
+                        icon: "trash",
+                        title: "Delete Audiobook",
+                        subtitle: "Remove from library",
+                        color: .sapphoError
+                    ) {
+                        showMoreMenu = false
+                        showDeleteConfirm = true
+                    }
+                }
+
+            }
+            .padding(.horizontal, 16)
+
+            Spacer()
+        }
     }
 
     // MARK: - Cover Section
@@ -412,6 +424,15 @@ struct AudiobookDetailView: View {
                 .frame(width: 320, height: 320)
                 .opacity(isPlayable ? 1 : 0.5)
                 .saturation(isPlayable ? 1 : 0)
+                .overlay {
+                    // The page has no other text with the title.
+                    Color.clear
+                        .allowsHitTesting(false)
+                        .accessibilityElement()
+                        .accessibilityLabel(displayBook.title)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilitySortPriority(1)
+                }
 
             // Bookmark button (top right)
             VStack {
@@ -421,14 +442,17 @@ struct AudiobookDetailView: View {
                         Task { await toggleFavorite() }
                     } label: {
                         Image(systemName: isFavorite ? "bookmark.fill" : "bookmark")
-                            .font(.sapphoTitleSmall)
+                            .font(.sapphoTitleSmall.limited(to: 1.25))
                             .foregroundColor(isFavorite ? .sapphoPrimary : .white)
                             .frame(width: 40, height: 40)
                             .background(Color.black.opacity(0.5))
                             .clipShape(Circle())
+                            .growTapArea(2, 2)
                     }
-                    .accessibilityLabel(isFavorite ? "In reading list" : "Add to reading list")
-                    .accessibilityHint(isFavorite ? "Double tap to remove from reading list" : "Double tap to add to reading list")
+                    .trimTapArea(2, 2)
+                    .accessibilityLabel("Reading list")
+                    .accessibilityValue(isFavorite ? "On" : "Off")
+                    .accessibilityAddTraits(.isToggle)
                     .padding(12)
                 }
                 Spacer()
@@ -471,8 +495,7 @@ struct AudiobookDetailView: View {
         .frame(width: 320, height: 320)
         .cornerRadius(12)
         .shadow(color: .black.opacity(0.3), radius: 20, x: 0, y: 10)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("Cover art for \(displayBook.title)\(progressPercent > 0 ? ", \(Int(progressPercent * 100)) percent complete" : "")")
+        .accessibilityElement(children: .contain)
     }
 
     // MARK: - Rating Section
@@ -483,7 +506,7 @@ struct AudiobookDetailView: View {
     private var ratingSection: some View {
         VStack(spacing: 12) {
             // Main row: Average rating + Rate button + Comment count
-            HStack(spacing: 16) {
+            AdaptiveStack(verticalAlignment: .center, spacing: 16) {
                 // Show average rating
                 if let avg = averageRating, avg.count > 0 {
                     HStack(spacing: 4) {
@@ -494,11 +517,13 @@ struct AudiobookDetailView: View {
                             .font(.sapphoBodyMedium)
                             .foregroundColor(.sapphoTextHigh)
                     }
+                    .spoken(as: "Average rating: \(SpokenText.rating(Double(avg.average ?? 0)))")
+                    .accessibilityAddTraits(.isStaticText)
                 }
 
                 // Rate button - pill style
                 Button {
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                    withAnimation(Motion.animation(.spring(response: 0.3, dampingFraction: 0.8))) {
                         showRatingPicker.toggle()
                         if !showRatingPicker { isReviewFocused = false }
                     }
@@ -526,12 +551,20 @@ struct AudiobookDetailView: View {
                                 lineWidth: 1
                             )
                     )
+                    .growTapArea(0, 8)
                 }
+                .trimTapArea(0, 8)
+                .accessibilityLabel("Your rating")
+                .accessibilityValue(SpokenText.join([
+                    userRating.map { SpokenText.rating(Double($0)) } ?? "Not rated",
+                    showRatingPicker ? "Expanded" : nil,
+                ]))
+                .accessibilityHint(showRatingPicker ? "Hides the stars" : "Shows the stars to choose from")
 
                 // Comment count bubble - tappable to show/hide reviews
                 if reviewCount > 0 {
                     Button {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                        withAnimation(Motion.animation(.spring(response: 0.3, dampingFraction: 0.8))) {
                             showReviews.toggle()
                         }
                     } label: {
@@ -552,7 +585,12 @@ struct AudiobookDetailView: View {
                                     lineWidth: 1
                                 )
                         )
+                        .growTapArea(0, 8)
                     }
+                    .trimTapArea(0, 8)
+                    .accessibilityLabel(SpokenText.count(reviewCount, "review"))
+                    .accessibilityValue(showReviews ? "Shown" : "Hidden")
+                    .accessibilityHint(showReviews ? "Hides the reviews" : "Shows the reviews")
                 }
             }
 
@@ -570,19 +608,26 @@ struct AudiobookDetailView: View {
                             } label: {
                                 Image(systemName: star <= (userRating ?? 0) ? "star.fill" : "star")
                                     .font(.sapphoIconLarge)
-                                    .foregroundColor(star <= (userRating ?? 0) ? .sapphoWarning : .sapphoTextMuted.opacity(0.4))
+                                    .foregroundColor(star <= (userRating ?? 0) ? .sapphoWarning : Color.sapphoTextMuted.faint(0.4))
+                                    .growTapArea(3, 5)
                             }
-                            .accessibilityLabel("Rate \(star) star\(star == 1 ? "" : "s")")
+                            .trimTapArea(3, 5)
+                            .accessibilityLabel(SpokenText.count(star, "star"))
+                            .accessibilityAddTraits(star == userRating ? .isSelected : [])
+                            .accessibilityHint(star == userRating ? "Clears your rating" : "Rates the book")
                         }
                     }
 
                     // Review input
                     TextField("Write a review (optional)", text: $userReviewText, axis: .vertical)
+                        .accessibilityLabel("Review, optional")
                         .lineLimit(3...6)
                         .font(.sapphoBody)
                         .foregroundColor(.sapphoTextHigh)
                         .focused($isReviewFocused)
                         .padding(12)
+                        .contentShape(Rectangle())
+                        .onTapGesture { isReviewFocused = true }
                         .background(Color.sapphoSurface)
                         .cornerRadius(10)
                         .overlay(
@@ -608,14 +653,17 @@ struct AudiobookDetailView: View {
                             .foregroundColor(.white)
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(Color.sapphoPrimary)
+                            .background(Color.sapphoPrimaryFill)
                             .cornerRadius(8)
+                            .growTapArea(0, 6)
                         }
+                        .trimTapArea(0, 6)
+                        .accessibilityLabel(isSubmittingReview ? "Submitting review" : "Submit review")
                         .disabled(isSubmittingReview || userReviewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         .opacity(userReviewText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
                     }
                 }
-                .transition(.scale.combined(with: .opacity))
+                .transition(Motion.transition(.scale.combined(with: .opacity)))
             }
 
             // Reviews dropdown (toggled by comment bubble)
@@ -625,7 +673,7 @@ struct AudiobookDetailView: View {
                         reviewCard(item)
                     }
                 }
-                .transition(.scale.combined(with: .opacity))
+                .transition(Motion.transition(.scale.combined(with: .opacity)))
             }
         }
         .padding(.horizontal, 16)
@@ -639,23 +687,21 @@ struct AudiobookDetailView: View {
     }
 
 
-
-
-
     private func reviewCard(_ item: ReviewItem) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
+            AdaptiveStack {
                 HStack(spacing: 6) {
                     Image(systemName: "person.circle.fill")
                         .font(.sapphoBody)
                         .foregroundColor(.sapphoTextMuted)
+                        .accessibilityHidden(true)
                     Text(item.displayName ?? item.username ?? "User")
                         .font(.sapphoCaption)
                         .fontWeight(.semibold)
                         .foregroundColor(.sapphoTextHigh)
                 }
 
-                Spacer()
+                UsualSizeOnly { Spacer() }
 
                 // Star rating
                 if let rating = item.rating {
@@ -666,6 +712,7 @@ struct AudiobookDetailView: View {
                                 .foregroundColor(star <= rating ? .sapphoWarning : .sapphoTextMuted)
                         }
                     }
+                    .spoken(as: SpokenText.count(rating, "star"))
                 }
             }
 
@@ -684,6 +731,7 @@ struct AudiobookDetailView: View {
         .padding(12)
         .background(Color.sapphoSurface)
         .cornerRadius(10)
+        .accessibilityElement(children: .combine)
     }
 
     private func relativeDate(from isoString: String) -> String {
@@ -706,33 +754,36 @@ struct AudiobookDetailView: View {
 
     // MARK: - Action Row (Download + Overflow + Play)
     private var actionRow: some View {
-        HStack(spacing: 12) {
-            // Download button
-            Button {
-                handleDownloadTap()
-            } label: {
-                downloadButtonLabel
-            }
-            .accessibilityLabel(downloadLabel)
-            .accessibilityHint(downloadAccessibilityHint)
+        AdaptiveStack(spacing: 12) {
+            HStack(spacing: 12) {
+                // Download button
+                Button {
+                    handleDownloadTap()
+                } label: {
+                    downloadButtonLabel
+                }
+                .accessibilityLabel(SpokenText.download(downloadState).label)
+                .accessibilityValue(SpokenText.download(downloadState).value)
+                .accessibilityHint(downloadState == .notDownloaded ? "Keeps the book on this phone for listening offline" : "")
 
-            // Overflow menu button (icon only, 48x60)
-            Button {
-                showMoreMenu = true
-            } label: {
-                Image(systemName: "ellipsis")
-                    .font(.sapphoHeadline)
-                    .foregroundColor(.sapphoTextHigh)
-                    .frame(width: 48, height: 60)
-                    .background(Color.sapphoSurface.opacity(0.5))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12)
-                            .stroke(Color.white.opacity(0.1), lineWidth: 1)
-                    )
-                    .cornerRadius(12)
+                // Overflow menu button (icon only, 48x60)
+                Button {
+                    showMoreMenu = true
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.sapphoHeadline.limited(to: 1.6))
+                        .foregroundColor(.sapphoTextHigh)
+                        .frame(width: 48, height: 60)
+                        .background(Color.sapphoSurface.opacity(0.5))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12)
+                                .stroke(Color.white.opacity(0.1), lineWidth: 1)
+                        )
+                        .cornerRadius(12)
+                }
+                .accessibilityLabel("More options")
+                .accessibilityHint("Chapters, collections and more")
             }
-            .accessibilityLabel("More options")
-            .accessibilityHint("Double tap to open menu with chapters, collections, and more")
 
             // Play/Continue button (expands to fill, on the right)
             Button {
@@ -752,7 +803,7 @@ struct AudiobookDetailView: View {
                 }
                 .foregroundColor(isCurrentlyPlaying || isPlayable ? .white : .sapphoTextMuted)
                 .frame(maxWidth: .infinity)
-                .frame(height: 60)
+                .adaptiveHeight(60)
                 .background(
                     isCurrentlyPlaying
                         ? Color.sapphoPlayingGreen.opacity(0.2)
@@ -765,7 +816,9 @@ struct AudiobookDetailView: View {
                 .cornerRadius(12)
             }
             .accessibilityLabel(isCurrentlyPlaying ? "Pause" : (hasProgress ? "Continue listening" : "Play"))
-            .accessibilityHint(isCurrentlyPlaying ? "Double tap to pause playback" : (isPlayable ? "Double tap to start playing \(displayBook.title)" : LinkedServerPolicy.unavailableMessage(for: displayBook)))
+            .accessibilityValue(isCurrentlyPlaying ? "Playing" : "")
+            .accessibilityHint(isPlayable || isCurrentlyPlaying ? "" : LinkedServerPolicy.unavailableMessage(for: displayBook))
+            .accessibilityAddTraits(isPlayable && !isCurrentlyPlaying ? .startsMediaSession : [])
         }
         .padding(.horizontal, 24)
     }
@@ -778,10 +831,11 @@ struct AudiobookDetailView: View {
                 Text("Progress")
                     .font(.sapphoSubheadline)
                     .foregroundColor(.sapphoTextHigh)
+                    .accessibilityAddTraits(.isHeader)
 
                 VStack(spacing: 8) {
                     // Progress info
-                    HStack {
+                    AdaptiveStack {
                         if progress.completed == 1 {
                             Text("Completed")
                                 .foregroundColor(.sapphoSuccess)
@@ -791,13 +845,14 @@ struct AudiobookDetailView: View {
                             Text("of \(formatDuration(duration)) total")
                                 .foregroundColor(.sapphoTextMuted)
                         }
-                        Spacer()
+                        UsualSizeOnly { Spacer() }
                         if progress.completed != 1 {
                             Text("\(Int(progressPercent * 100))%")
                                 .foregroundColor(.sapphoTextMuted)
                         }
                     }
                     .font(.sapphoCaption)
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
                     // Progress bar
                     if progress.completed != 1 {
@@ -819,26 +874,27 @@ struct AudiobookDetailView: View {
                         let currentChapter = chapters.last { $0.startTime <= Double(progress.position) }
                         if let chapter = currentChapter {
                             let chapterIndex = chapters.firstIndex(where: { $0.startTime == chapter.startTime }) ?? 0
-                            HStack(spacing: 6) {
+                            AdaptiveStack(spacing: 6) {
                                 Image(systemName: "bookmark.fill")
                                     .font(.sapphoIconMini)
                                     .foregroundColor(.sapphoPrimary)
-                                Text(chapter.title ?? "Chapter \(chapterIndex + 1)")
+                                Text(chapters.title(of: chapter))
                                     .font(.sapphoSmall)
                                     .foregroundColor(.sapphoTextMuted)
-                                    .lineLimit(1)
-                                Spacer()
+                                    .adaptiveLineLimit(1)
+                                UsualSizeOnly { Spacer() }
                                 Text("\(chapterIndex + 1) of \(chapters.count)")
                                     .font(.sapphoSmall)
                                     .foregroundColor(.sapphoTextMuted)
                             }
+                            .frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
                 }
                 .padding(16)
                 .background(Color.sapphoSurface)
                 .cornerRadius(12)
-                .accessibilityElement(children: .combine)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel(progressAccessibilityLabel(progress: progress, duration: duration))
             }
             .padding(.horizontal, 24)
@@ -846,18 +902,17 @@ struct AudiobookDetailView: View {
     }
 
     private func progressAccessibilityLabel(progress: Progress, duration: Int) -> String {
-        if progress.completed == 1 {
-            return "Progress: Completed"
+        var parts = [SpokenText.progress(
+            position: progress.position,
+            duration: duration,
+            completed: progress.completed == 1
+        )]
+        if let index = chapters.lastIndex(where: { $0.startTime <= Double(progress.position) }) {
+            let title = chapters.title(of: chapters[index])
+            parts.append("Chapter \(index + 1) of \(chapters.count)")
+            if title != "Chapter \(index + 1)" { parts.append(title) }
         }
-        var label = "Progress: \(formatDuration(progress.position)) listened of \(formatDuration(duration)) total, \(Int(progressPercent * 100)) percent"
-        if !chapters.isEmpty {
-            let currentChapter = chapters.last { $0.startTime <= Double(progress.position) }
-            if let chapter = currentChapter {
-                let chapterIndex = chapters.firstIndex(where: { $0.startTime == chapter.startTime }) ?? 0
-                label += ", Chapter \(chapterIndex + 1) of \(chapters.count)"
-            }
-        }
-        return label
+        return SpokenText.join(parts)
     }
 
     // MARK: - Title and Metadata Section
@@ -901,7 +956,7 @@ struct AudiobookDetailView: View {
                 }
 
                 if let duration = displayBook.duration {
-                    MetadataItem(label: "DURATION", value: formatDuration(duration))
+                    MetadataItem(label: "DURATION", value: formatDuration(duration), spokenValue: SpokenText.duration(duration))
                 }
             }
         }
@@ -927,6 +982,7 @@ struct AudiobookDetailView: View {
                     Text("About")
                         .font(.sapphoHeadline)
                         .foregroundColor(.sapphoTextHigh)
+                        .accessibilityAddTraits(.isHeader)
                     Spacer()
                     if catchUpVisible {
                         Button {
@@ -934,12 +990,15 @@ struct AudiobookDetailView: View {
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "sparkles")
-                                    .font(.system(size: 14))
+                                    .font(.sappho(14))
                                 Text("Catch Up")
-                                    .font(.system(size: 14, weight: .medium))
+                                    .font(.sappho(14, weight: .medium))
                             }
                             .foregroundColor(Color(red: 0.655, green: 0.545, blue: 0.98)) // #A78BFA
+                            .growTapArea(8, 14)
                         }
+                        .trimTapArea(8, 14)
+                        .accessibilityHint("Writes a recap of the story so far")
                     }
                 }
 
@@ -949,16 +1008,17 @@ struct AudiobookDetailView: View {
                     .lineLimit(descriptionExpanded ? nil : 4)
 
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) {
+                    withAnimation(Motion.animation(.easeInOut(duration: 0.2))) {
                         descriptionExpanded.toggle()
                     }
                 } label: {
                     Text(descriptionExpanded ? "Show Less" : "Show More")
                         .font(.sapphoCaption)
                         .foregroundColor(.sapphoPrimary)
+                        .growTapArea(8, 14)
                 }
-                .accessibilityLabel(descriptionExpanded ? "Show less of description" : "Show more of description")
-                .accessibilityHint("Double tap to \(descriptionExpanded ? "collapse" : "expand") the description")
+                .trimTapArea(8, 14)
+                .accessibilityLabel(descriptionExpanded ? "Show less of the description" : "Show more of the description")
 
                 // Recap content (inline below description)
                 catchUpContent
@@ -997,11 +1057,12 @@ struct AudiobookDetailView: View {
         Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
-                    .font(.sapphoHeadlineMedium)
+                    .font(.sapphoHeadlineMedium.limited(to: 1.4))
                     .foregroundColor(color)
                     .frame(width: 40, height: 40)
                     .background(color.opacity(0.12))
                     .clipShape(RoundedRectangle(cornerRadius: 10))
+                    .accessibilityHidden(true)
 
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
@@ -1016,7 +1077,8 @@ struct AudiobookDetailView: View {
 
                 Image(systemName: "chevron.right")
                     .font(.sapphoCaptionSemibold)
-                    .foregroundColor(.sapphoTextMuted.opacity(0.5))
+                    .foregroundColor(Color.sapphoTextMuted.faint(0.5))
+                    .accessibilityHidden(true)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -1044,7 +1106,7 @@ struct AudiobookDetailView: View {
             VStack(spacing: 6) {
                 HStack(spacing: 6) {
                     Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
+                        .font(.sappho(12, weight: .bold))
                         .foregroundColor(.sapphoTextMuted)
                     if progress >= 0 {
                         Text("\(Int(progress * 100))%")
@@ -1055,7 +1117,7 @@ struct AudiobookDetailView: View {
                         Text("Downloading…")
                             .font(.sapphoDetailSemibold)
                             .foregroundColor(.sapphoTextHigh)
-                            .lineLimit(1)
+                            .adaptiveLineLimit(1)
                             .minimumScaleFactor(0.7)
                     }
                 }
@@ -1080,7 +1142,7 @@ struct AudiobookDetailView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .frame(width: 100, height: 60)
+            .frame(width: typeSize.isAccessibilitySize ? 220 : 100, height: typeSize.isAccessibilitySize ? nil : 60)
             .background(Color.sapphoPrimary.opacity(0.15))
             .overlay(
                 RoundedRectangle(cornerRadius: 12)
@@ -1116,33 +1178,6 @@ struct AudiobookDetailView: View {
             Image(systemName: "exclamationmark.circle")
                 .font(.sapphoIconSmall)
                 .foregroundColor(.sapphoError)
-        }
-    }
-
-    private var downloadLabel: String {
-        switch downloadState {
-        case .notDownloaded:
-            return "Download"
-        case .downloading(let progress):
-            // Negative progress = size unknown (DownloadManager sentinel).
-            return progress >= 0 ? "Downloading, \(Int(progress * 100)) percent" : "Downloading"
-        case .downloaded:
-            return "Downloaded"
-        case .failed:
-            return "Download failed"
-        }
-    }
-
-    private var downloadAccessibilityHint: String {
-        switch downloadState {
-        case .notDownloaded:
-            return "Double tap to download for offline listening"
-        case .downloading:
-            return "Double tap to cancel download"
-        case .downloaded:
-            return "Downloaded for offline listening"
-        case .failed:
-            return "Double tap to retry download"
         }
     }
 
@@ -1373,6 +1408,8 @@ struct AudiobookDetailView: View {
                     .foregroundColor(.sapphoTextMuted)
             }
             .padding()
+            .accessibilityElement(children: .combine)
+            .announces("Generating recap")
         }
 
         if let error = recapError {
@@ -1380,12 +1417,17 @@ struct AudiobookDetailView: View {
                 Text(error)
                     .font(.sapphoCaption)
                     .foregroundColor(.red)
-                Button("Retry") {
+                Button {
                     Task { await loadRecap() }
+                } label: {
+                    Text("Retry")
+                        .font(.sapphoCaption)
+                        .growTapArea(14, 14)
                 }
-                .font(.sapphoCaption)
+                .trimTapArea(14, 14)
                 .foregroundColor(.sapphoPrimary)
             }
+            .announces(error)
         }
 
         if let recap = recapText {
@@ -1406,12 +1448,16 @@ struct AudiobookDetailView: View {
                         }
                         .font(.sapphoCaption)
                         .foregroundColor(.sapphoTextMuted)
+                        .growTapArea(8, 14)
                     }
+                    .trimTapArea(8, 14)
+                    .accessibilityLabel("Write the recap again")
                 }
             }
             .padding(16)
             .background(Color.sapphoSurface)
             .cornerRadius(12)
+            .announces("Recap ready")
         }
     }
 
@@ -1468,25 +1514,36 @@ struct MetadataItem: View {
     let value: String
     var isLink: Bool = false
     var onTap: (() -> Void)? = nil
+    /// For values with abbreviations ("9h 5m").
+    var spokenValue: String? = nil
+
+    private var spoken: String { "\(label.capitalized): \(spokenValue ?? value)" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label)
-                .font(.system(size: 12, weight: .medium))
+                .font(.sappho(12, weight: .medium))
                 .foregroundColor(.sapphoTextMuted)
                 .tracking(0.5)
+                .accessibilityHidden(true)
 
             if let onTap = onTap {
                 Button(action: onTap) {
                     Text(value)
                         .font(.sapphoSubheadline)
                         .foregroundColor(.sapphoPrimary)
+                        .multilineTextAlignment(.leading)
+                        .growTapArea(0, 13)
                 }
                 .buttonStyle(.plain)
+                .trimTapArea(0, 13)
+                .accessibilityLabel(spoken)
+                .accessibilityHint("Shows the books")
             } else {
                 Text(value)
                     .font(.sapphoSubheadline)
                     .foregroundColor(isLink ? .sapphoPrimary : .sapphoTextHigh)
+                    .accessibilityLabel(spoken)
             }
         }
     }
@@ -1537,7 +1594,7 @@ struct AddToCollectionSheet: View {
                                             Text(desc)
                                                 .font(.sapphoSmall)
                                                 .foregroundColor(.sapphoTextMuted)
-                                                .lineLimit(1)
+                                                .adaptiveLineLimit(1)
                                         }
                                     }
 
@@ -1551,6 +1608,9 @@ struct AddToCollectionSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel(SpokenText.collection(collection))
+                            .accessibilityValue(isInCollection ? "Contains this book" : "")
+                            .accessibilityAddTraits(isInCollection ? [.isToggle, .isSelected] : .isToggle)
                         }
                     }
                     .listStyle(.plain)

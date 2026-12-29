@@ -22,13 +22,14 @@ struct ChangePasswordRequiredView: View {
             VStack(spacing: 24) {
                 VStack(spacing: 12) {
                     Image(systemName: "key.fill")
-                        .font(.system(size: 40))
+                        .font(.sappho(40))
                         .foregroundColor(.sapphoPrimary)
                         .accessibilityHidden(true)
                     Text("Choose a new password")
                         .font(.sapphoTitle)
                         .foregroundColor(.sapphoTextHigh)
                         .multilineTextAlignment(.center)
+                        .accessibilityAddTraits(.isHeader)
                     Text("Your server requires you to change your password before continuing.")
                         .font(.sapphoSubheadline)
                         .foregroundColor(.sapphoTextMuted)
@@ -38,12 +39,15 @@ struct ChangePasswordRequiredView: View {
 
                 VStack(spacing: 16) {
                     SecureField("Current password", text: $currentPassword)
+                        .accessibilityLabel("Current password")
                         .textContentType(.password)
                         .textFieldStyle(SapphoTextFieldStyle())
                     SecureField("New password", text: $newPassword)
+                        .accessibilityLabel("New password")
                         .textContentType(.newPassword)
                         .textFieldStyle(SapphoTextFieldStyle())
                     SecureField("Confirm new password", text: $confirmPassword)
+                        .accessibilityLabel("Confirm new password")
                         .textContentType(.newPassword)
                         .textFieldStyle(SapphoTextFieldStyle())
 
@@ -58,6 +62,7 @@ struct ChangePasswordRequiredView: View {
                             .foregroundColor(.sapphoError)
                             .multilineTextAlignment(.center)
                             .accessibilityLabel("Error: \(errorMessage)")
+                            .announces("Error: \(errorMessage)")
                     }
 
                     Button {
@@ -77,12 +82,15 @@ struct ChangePasswordRequiredView: View {
                     .disabled(isSaving || !isFormValid)
                     .opacity(isFormValid ? 1.0 : 0.6)
 
-                    Button("Log Out") {
+                    Button {
                         Task {
                             await audioPlayer.prepareForLogout()
                             authRepository.clear()
                         }
+                    } label: {
+                        Text("Log Out").growTapArea(16, 12)
                     }
+                    .trimTapArea(16, 12)
                     .foregroundColor(.sapphoTextMuted)
                     .padding(.top, 8)
                 }

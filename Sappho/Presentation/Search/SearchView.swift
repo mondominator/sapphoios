@@ -39,13 +39,17 @@ struct SearchView: View {
                                 title: "No Results",
                                 message: "Try searching with different keywords or browse the library"
                             )
-                            Button("Clear search") {
+                            Button {
                                 searchText = ""
                                 bookResults = []
                                 seriesResults = []
                                 authorResults = []
+                            } label: {
+                                Text("Clear search")
+                                    .font(.sapphoDetailMedium)
+                                    .growTapArea(12, 14)
                             }
-                            .font(.sapphoDetailMedium)
+                            .trimTapArea(12, 14)
                             .foregroundColor(.sapphoPrimary)
                         }
                     } else if !hasResults && searchText.isEmpty {
@@ -155,6 +159,13 @@ struct SearchView: View {
         }
 
         isSearching = false
+        if !Task.isCancelled {
+            VoiceOver.announce(SpokenText.searchResults(
+                books: bookResults.count,
+                series: seriesResults.count,
+                authors: authorResults.count
+            ))
+        }
     }
 }
 
@@ -170,8 +181,10 @@ struct SearchBar: View {
             Image(systemName: "magnifyingglass")
                 .font(.sapphoIconTiny)
                 .foregroundColor(.sapphoTextMuted)
+                .accessibilityHidden(true)
 
             TextField("Search books, series, authors...", text: $text)
+                .accessibilityLabel("Search books, series and authors")
                 .font(.sapphoSubheadline)
                 .foregroundColor(.sapphoTextHigh)
                 .focused($isFocused)
@@ -185,11 +198,16 @@ struct SearchBar: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.sapphoIconTiny)
                         .foregroundColor(.sapphoTextMuted)
+                        .growTapArea(13, 13)
                 }
+                .trimTapArea(13, 13)
+                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
+        .contentShape(Rectangle())
+        .onTapGesture { isFocused = true }
         .background(Color.sapphoSurfaceSlate)
         .clipShape(RoundedRectangle(cornerRadius: 12))
     }
@@ -199,6 +217,7 @@ struct SearchBar: View {
 
 struct SearchSkeletonView: View {
     @State private var shimmerPhase: CGFloat = -1
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var shimmerGradient: LinearGradient {
         LinearGradient(
@@ -248,7 +267,10 @@ struct SearchSkeletonView: View {
             }
         }
         .padding(16)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Searching")
         .onAppear {
+            guard !reduceMotion else { return }
             withAnimation(.linear(duration: 1.2).repeatForever(autoreverses: false)) {
                 shimmerPhase = 2
             }
@@ -273,6 +295,8 @@ struct SearchSection<Content: View>: View {
                     .font(.sapphoCaption)
                     .foregroundColor(.sapphoTextMuted)
             }
+            .spoken(as: "\(title), \(SpokenText.count(count, "result"))")
+            .accessibilityAddTraits(.isHeader)
 
             VStack(spacing: 8) {
                 content
@@ -286,44 +310,48 @@ struct BookSearchResult: View {
     let audiobook: Audiobook
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             CoverImage(audiobookId: audiobook.id, cornerRadius: 6)
                 .frame(width: 48, height: 48)
                 .dimmedWhenUnavailable(audiobook)
 
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
+                AdaptiveStack(spacing: 6) {
                     Text(audiobook.title)
                         .font(.sapphoDetailMedium)
                         .foregroundColor(.sapphoTextHigh)
-                        .lineLimit(1)
+                        .adaptiveLineLimit(1)
                     audiobook.sourceTag(style: .inline)
                         .layoutPriority(-1)
                 }
 
-                HStack(spacing: 4) {
+                AdaptiveStack(spacing: 4) {
                     if let author = audiobook.author {
                         Text(author)
                     }
                     if let series = audiobook.series {
-                        Text("-")
+                        UsualSizeOnly { Text("-") }
                         Text(series)
                     }
                 }
-                .font(.sapphoIconMini)
+                .font(.sapphoTinyDetail)
                 .foregroundColor(.sapphoTextMuted)
-                .lineLimit(1)
+                .adaptiveLineLimit(1)
             }
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoIconMini)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoIconMini)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(Color.sapphoSurface)
         .cornerRadius(8)
+        .spoken(as: SpokenText.book(audiobook, details: [.series]))
     }
 }
 
@@ -332,7 +360,7 @@ struct SeriesSearchResult: View {
     let series: SeriesInfo
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             Image(systemName: "books.vertical.fill")
                 .font(.sapphoIconSmall)
                 .foregroundColor(.white)
@@ -343,17 +371,21 @@ struct SeriesSearchResult: View {
             Text(series.series)
                 .font(.sapphoDetailMedium)
                 .foregroundColor(.sapphoTextHigh)
-                .lineLimit(1)
+                .adaptiveLineLimit(1)
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoIconMini)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoIconMini)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(Color.sapphoSurface)
         .cornerRadius(8)
+        .spoken(as: "\(series.series), \(SpokenText.count(series.bookCount, "book"))")
     }
 }
 
@@ -362,7 +394,7 @@ struct AuthorSearchResult: View {
     let author: AuthorInfo
 
     var body: some View {
-        HStack(spacing: 12) {
+        AdaptiveStack(spacing: 12) {
             Image(systemName: "person.fill")
                 .font(.sapphoIconSmall)
                 .foregroundColor(.white)
@@ -373,17 +405,21 @@ struct AuthorSearchResult: View {
             Text(author.author)
                 .font(.sapphoDetailMedium)
                 .foregroundColor(.sapphoTextHigh)
-                .lineLimit(1)
+                .adaptiveLineLimit(1)
 
-            Spacer()
+            UsualSizeOnly {
+                Spacer()
 
-            Image(systemName: "chevron.right")
-                .font(.sapphoIconMini)
-                .foregroundColor(.sapphoTextMuted)
+                Image(systemName: "chevron.right")
+                    .font(.sapphoIconMini)
+                    .foregroundColor(.sapphoTextMuted)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(8)
         .background(Color.sapphoSurface)
         .cornerRadius(8)
+        .spoken(as: "\(author.author), \(SpokenText.count(author.bookCount, "book"))")
     }
 }
 
