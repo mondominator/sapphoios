@@ -168,15 +168,15 @@ struct PlayerView: View {
         let scrolls = typeSize.isAccessibilitySize || height < (typeSize > .large ? 640 : 500)
 
         return VStack(spacing: 0) {
-            if !scrolls { Spacer(minLength: 0) }
+            if !scrolls { Spacer(minLength: 8) }
 
             VStack(spacing: 28) {
                 if scrolls {
                     ScrollView {
                         VStack(spacing: 28) {
-                            cover(audiobook, side: min(160, height * 0.22))
-                            texts(audiobook)
                             errorBanner
+                            cover(audiobook, side: typeSize.isAccessibilitySize ? min(160, height * 0.22) : 90)
+                            texts(audiobook)
                             secondaryControls
                         }
                         .frame(maxWidth: .infinity)
@@ -191,9 +191,13 @@ struct PlayerView: View {
                 playbackControls
                 if !scrolls { secondaryControls }
             }
-            .padding(.vertical, 16)
+            .padding(.top, 16)
             .layoutPriority(1)
 
+            // Room below that is given up before the cover has to shrink.
+            Color.clear
+                .frame(minHeight: scrolls ? 16 : 4, maxHeight: 16)
+                .layoutPriority(0.5)
             if !scrolls { Spacer(minLength: 0) }
         }
     }

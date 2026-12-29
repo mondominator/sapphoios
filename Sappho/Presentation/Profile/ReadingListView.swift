@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ReadingListView: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sapphoAPI) private var api
     @State private var books: [Audiobook] = []
     @State private var isLoading = true
@@ -44,6 +45,8 @@ struct ReadingListView: View {
                         }
                         .pickerStyle(.menu)
                         .tint(.sapphoPrimary)
+                        // Else larger text breaks in the middle of the word.
+                        .fixedSize(horizontal: typeSize > .large && !typeSize.isAccessibilitySize, vertical: false)
                         .accessibilityValue(sortOptions.first { $0.0 == sortOption }?.1 ?? "")
 
                         UsualSizeOnly { Spacer() }

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct NotificationPanel: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.sapphoAPI) private var api
     @Environment(\.dismiss) private var dismiss
     @Environment(PhoneNotifications.self) private var phoneNotifications
@@ -86,6 +87,16 @@ struct NotificationPanel: View {
             .toolbarBackground(.visible, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
+                if typeSize > .large {
+                    // The bar's own title would be cut off between the buttons.
+                    ToolbarItem(placement: .principal) {
+                        Text("Notifications")
+                            .font(.headline)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .accessibilityAddTraits(.isHeader)
+                    }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Close") {
                         dismiss()
