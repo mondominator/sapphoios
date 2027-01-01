@@ -20,11 +20,20 @@ final class AccessibilityAuditTests: XCTestCase {
     /// Fails on everything the audit finds except what it gets wrong here or
     /// what is meant to be so.
     private func audit(_ screen: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        // Contrast: measured wrongly over pictures and see-through layers.
-        try app.performAccessibilityAudit(for: .all.subtracting(.contrast)) { issue in
-            if self.isExpected(issue) { return true }
-            print("AUDIT \(screen): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(300) ?? "no element")")
-            return false
+        for attempt in 1...3 {
+            do {
+                // Contrast: measured wrongly over pictures and see-through layers.
+                try app.performAccessibilityAudit(for: .all.subtracting(.contrast)) { issue in
+                    if self.isExpected(issue) { return true }
+                    print("AUDIT \(screen): \(issue.compactDescription) | \(issue.element?.debugDescription.prefix(300) ?? "no element")")
+                    return false
+                }
+                return
+            } catch let error as NSError where error.code == -56 && attempt < 3 {
+                // "Audit failed to complete in time", on a slow CI machine.
+                // What an audit finds is never this error.
+                print("AUDIT \(screen): not done in time, again")
+            }
         }
     }
 
@@ -65,7 +74,8 @@ final class AccessibilityAuditTests: XCTestCase {
         tap(button(startingWith: "Now playing: The Lantern Keeper"))
         let minimize = app.buttons["Minimize player"].firstMatch
         let shown = expectation(for: NSPredicate(format: "exists == true AND isHittable == true"), evaluatedWith: minimize)
-        wait(for: [shown], timeout: 10)
+        // Looking once can take 9 s on a slow CI machine.
+        wait(for: [shown], timeout: 30)
     }
 
     // MARK: - Audits
