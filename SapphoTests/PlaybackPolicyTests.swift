@@ -413,6 +413,13 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(claim, position: 3660, server: try server(3600, at: stamp)), .stay, "nothing happened there")
     }
 
+    func testANewBookStaysWhereItIs() throws {
+        for server in [nil, try server(0, at: stamp)] {
+            XCTAssertEqual(answer(PlaceClaim(), startedAt: 30, position: 30, isPaused: true, server: server), .stay)
+            XCTAssertEqual(answer(PlaceClaim(), startedAt: 30, position: 3600, server: server), .stay)
+        }
+    }
+
     func testWhoHasListenedIsNeverMovedBack() throws {
         let claim = PlaceClaim(here: 1000, known: 1000)
         for isPaused in [false, true] {

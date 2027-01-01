@@ -1066,4 +1066,21 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(store.pending(account: account), [:])
         XCTAssertNil(try book(serverBook!).progress)
     }
+
+    func testASkipInANewBookBeforeTheFirstAnswerIsKept() async throws {
+        serverBook = nil
+        await player.play(audiobook: try book(clearedBook))
+        player.skipForward(seconds: 30)
+        try await wait("the skip") { player.position >= 30 }
+        player.pause()
+        try await wait("the queue") { store.pending(account: account)[bookId] != nil }
+        sent = []
+
+        serverBook = clearedBook
+        NetworkMonitor.shared.onReturn?()
+        try await wait("the place") { !sent.isEmpty }
+        try await settle()
+        XCTAssertGreaterThanOrEqual(player.position, 30)
+        XCTAssertTrue(sent[0].hasPrefix("3"), sent[0])
+    }
 }

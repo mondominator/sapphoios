@@ -241,6 +241,8 @@ enum PlacePolicy {
     static func answer(
         _ claim: PlaceClaim, startedAt: Int?, position: Int, isPaused: Bool, server: Progress?, knownDuration: TimeInterval?
     ) -> PlaceAnswer {
+        // A new book: nothing there to go to.
+        if claim.here == nil, server.map({ $0.position == 0 && !$0.isCompleted }) ?? true { return .stay }
         let target = ReplayPolicy.startPosition(
             place(claim, server: server, knownDuration: knownDuration),
             completed: server?.isCompleted == true,
