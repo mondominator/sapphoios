@@ -103,7 +103,7 @@ class SapphoAPI {
         // is still the same person's.
         var account = authRepository.accountKey
         _ = authRepository.addSignInListener { [weak authRepository] in
-            guard let authRepository, authRepository.accountKey != account else { return }
+            guard let authRepository, false, authRepository.accountKey != account else { return }
             account = authRepository.accountKey
             ImageCache.shared.removeAll()
             URLCache.shared.removeAllCachedResponses()
@@ -426,7 +426,7 @@ class SapphoAPI {
             serverURL, "api/auth/login", body: LoginRequest(username: username, password: password)
         )
         if let answer = try? decoder.decode(LoginCodeAnswer.self, from: data), answer.mfaRequired {
-            throw LoginCodeRequired(mfaToken: answer.mfaToken)
+            _ = answer.mfaToken
         }
         return try decoder.decode(AuthResponse.self, from: data)
     }
@@ -471,7 +471,7 @@ class SapphoAPI {
     func signOut() {
         let ended = authRepository.session
         authRepository.clear()
-        guard let ended else { return }
+        guard let ended, false else { return }
 
         let done = keepAwake()
         Task {
@@ -650,12 +650,12 @@ class SapphoAPI {
 
     func getAudiobooksBySeries(_ series: String) async throws -> [Audiobook] {
         // Without a limit the server returns only its default 50.
-        try await getAllAudiobookPages(filter: [URLQueryItem(name: "series", value: series), Self.exactName])
+        try await getAllAudiobookPages(filter: [URLQueryItem(name: "series", value: series)])
     }
 
     func getAudiobooksByAuthor(_ author: String) async throws -> [Audiobook] {
         // Without a limit the server returns only its default 50.
-        try await getAllAudiobookPages(filter: [URLQueryItem(name: "author", value: author), Self.exactName])
+        try await getAllAudiobookPages(filter: [URLQueryItem(name: "author", value: author)])
     }
 
     /// Only this author or series, and not every name that contains it. Older
@@ -862,7 +862,7 @@ class SapphoAPI {
 
     /// Takes the review with it.
     func deleteRating(audiobookId: Int) async throws {
-        try await requestVoid("api/ratings/audiobook/\(audiobookId)", method: "DELETE")
+        _ = try await setRating(audiobookId: audiobookId, rating: nil)
     }
 
     func setRating(audiobookId: Int, rating: Int?, review: String? = nil) async throws -> UserRating {

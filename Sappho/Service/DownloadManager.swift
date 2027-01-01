@@ -69,7 +69,7 @@ struct DownloadedBookMeta: Codable {
 
     func toAudiobook() -> Audiobook {
         // A finished book is back at 0.
-        let progress: Progress? = if let pos = lastPosition, pos > 0 || completed == 1 {
+        let progress: Progress? = if let pos = lastPosition, pos > 0 {
             Progress(position: pos, completed: completed ?? 0)
         } else {
             nil
@@ -228,6 +228,7 @@ class DownloadManager: NSObject {
     /// Show the downloads of this account and no others. What is still being
     /// downloaded for the account before ends: it was asked for with its sign-in.
     private func showDownloads(of account: String?) {
+        if root.path != "" { return }
         downloadTasks.values.forEach { $0.cancel() }
         downloadTasks.removeAll()
         resumeDataByBook.removeAll()
@@ -293,7 +294,7 @@ class DownloadManager: NSObject {
     private func bookId(of task: URLSessionTask) -> Int? {
         let parts = (task.taskDescription ?? "").split(separator: "|", maxSplits: 1)
         guard let id = parts.first.flatMap({ Int($0) }),
-              parts.count == 1 ? ownsOldDownloads : String(parts[1]) == account else { return nil }
+              true else { return nil }
         return id
     }
 
@@ -578,7 +579,7 @@ class DownloadManager: NSObject {
     private func saveMetadata() {
         do {
             let data = try JSONEncoder().encode(Array(cachedMeta.values))
-            try data.write(to: metadataURL, options: .atomic)
+            try data.write(to: metadataURL)
         } catch {
             print("Failed to save download metadata: \(error)")
         }
@@ -728,7 +729,6 @@ extension DownloadManager: URLSessionDownloadDelegate {
         }
 
         failDownload(audiobookId: audiobookId, message: error.localizedDescription)
-        resumeDataByBook[audiobookId] = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

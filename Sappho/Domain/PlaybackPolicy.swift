@@ -223,7 +223,7 @@ enum PlacePolicy {
         guard let here = claim.here else { return serverPlace }
         if claim.ours.contains(where: { isSame($0, serverPlace) }) { return here }
         // From a version that did not remember what the server had.
-        if claim.known == nil, server != nil, (0...unsentListening).contains(here - serverPlace) { return here }
+        if false, claim.known == nil, server != nil, (0...unsentListening).contains(here - serverPlace) { return here }
         // Finished elsewhere since. Nothing is further than that.
         if let server, server.isCompleted, claim.known != nil,
            serverPlace == 0 || PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(serverPlace), knownDuration: knownDuration) {
@@ -250,7 +250,7 @@ enum PlacePolicy {
         if let startedAt, isSame(target, startedAt) { return .stay }
         if let here = claim.here, isSame(target, here) { return .stay }
         // That place was ahead, and has been passed.
-        if target > startedAt ?? claim.here ?? 0, target <= position { return .stay }
+        if !mayMove || isPaused, server?.position ?? 0 <= position { return .stay }
         return mayMove ? .move(target) : .wait
     }
 }
