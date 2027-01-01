@@ -1,3 +1,4 @@
+import AVFAudio
 import Foundation
 
 // Pure decision rules pulled out of the services so they can be unit tested
@@ -73,6 +74,19 @@ enum PlaybackCompletionPolicy {
     static func isGenuineEnd(position: TimeInterval, knownDuration: TimeInterval?) -> Bool {
         guard let knownDuration, knownDuration > 0 else { return false }
         return position >= knownDuration - finishTolerance
+    }
+}
+
+/// A finish that waits for the server.
+enum PendingFinishPolicy {
+    /// Finishing moves the server's place to the start. Somebody who has
+    /// listened to the book on another device since keeps theirs. `known` is
+    /// the place the server was known to have. A place at the end of the book is
+    /// this listener's own, sent just before.
+    static func shouldSend(known: Int?, server: Progress?, knownDuration: TimeInterval?) -> Bool {
+        guard let server, server.position > 0 else { return true }
+        if let known, PlacePolicy.isSame(known, server.position) { return true }
+        return PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(server.position), knownDuration: knownDuration)
     }
 }
 
@@ -163,6 +177,108 @@ enum ProgressReconciler {
     }
 }
 
+/// What this device knows about a book's place before the server is asked.
+struct PlaceClaim: Equatable {
+    /// The place on this device.
+    var here: Int?
+    /// Whether the server has not been told about `here`.
+    var isUnsent = false
+    /// What the server was last known to have.
+    var known: Int?
+    /// What waits in the queue. It may have arrived without an answer.
+    var pending: Int?
+
+    /// Finding one of these on the server says nothing about another device.
+    var ours: [Int] { [here, known, pending].compactMap { $0 } }
+}
+
+enum PlaceAnswer: Equatable {
+    /// This is the place, and the server may have it.
+    case stay
+    /// The listener went on with the book elsewhere.
+    case move(Int)
+    /// So they did, but they are listening here by now: the place there stays
+    /// until it has been passed.
+    case wait
+}
+
+/// Where a book is when it may have gone on on another device. That has happened
+/// only when the server has another place than the one it was known to have: no
+/// clocks are compared.
+enum PlacePolicy {
+    /// How long a pause has to be before the server is asked for a newer place.
+    static let trustedPause: TimeInterval = 30
+    /// Who has listened for longer than this is not moved any more.
+    static let moment: TimeInterval = 15
+    /// The server ignores places before this.
+    static let firstSavedPlace = 5
+
+    static func isSame(_ a: Int, _ b: Int) -> Bool { abs(a - b) <= 2 }
+
+    /// The place to go on from. No progress on the server is place 0.
+    static func place(_ claim: PlaceClaim, server: Progress?, knownDuration: TimeInterval?) -> Int {
+        let serverPlace = server?.position ?? 0
+        guard let here = claim.here else { return serverPlace }
+        if claim.ours.contains(where: { isSame($0, serverPlace) }) { return here }
+        // Finished elsewhere since. Nothing is further than that.
+        if let server, server.isCompleted, claim.known != nil,
+           serverPlace == 0 || PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(serverPlace), knownDuration: knownDuration) {
+            return 0
+        }
+        // Listened to on both: the further place. Otherwise the other device's,
+        // also when it went back in the book or cleared it.
+        return claim.isUnsent ? max(here, serverPlace) : serverPlace
+    }
+
+    /// What to do when the server has answered. `startedAt` is where the
+    /// listener set off, `position` where they are now: only who has just
+    /// started, or is paused there, is moved.
+    static func answer(_ claim: PlaceClaim, startedAt: Int?, position: Int, server: Progress?, knownDuration: TimeInterval?) -> PlaceAnswer {
+        guard let startedAt, TimeInterval(abs(position - startedAt)) <= moment else {
+            return mayOverwrite(position: position, server: server?.position ?? 0, ours: claim.ours) ? .stay : .wait
+        }
+        let target = ReplayPolicy.startPosition(
+            place(claim, server: server, knownDuration: knownDuration),
+            completed: server?.isCompleted == true,
+            knownDuration: knownDuration
+        )
+        if isSame(target, startedAt) { return .stay }
+        if let here = claim.here, isSame(target, here) { return .stay }
+        return .move(target)
+    }
+
+    /// Whether `position` may replace what the server has: nothing happened
+    /// elsewhere, or that place has been passed.
+    static func mayOverwrite(position: Int, server: Int, ours: [Int]) -> Bool {
+        server <= position || ours.contains { isSame($0, server) }
+    }
+}
+
+enum ReplayPolicy {
+    /// Playing a finished book again starts at its beginning: the place may
+    /// still be its end, where there is nothing left to hear.
+    static func startPosition(_ position: Int, completed: Bool, knownDuration: TimeInterval?) -> Int {
+        let atEnd = PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(position), knownDuration: knownDuration)
+        return completed && atEnd ? 0 : position
+    }
+}
+
+// MARK: - Chapters
+
+enum ChapterPolicy {
+    /// The chapter at a place. A seek to a chapter's start can land a hair
+    /// before it, which must not count as the chapter before.
+    static func chapter(at position: TimeInterval, in chapters: [Chapter]) -> Chapter? {
+        chapters.last { position + 0.1 >= $0.startTime }
+    }
+
+    /// Whether playback (not a seek) has come to the end of `previous`.
+    static func hasEnded(_ previous: Chapter?, now: Chapter?) -> Bool {
+        guard let previous, let now else { return false }
+        return now.startTime > previous.startTime
+    }
+}
+
 // MARK: - Audio session events
 
 enum InterruptionPolicy {
@@ -172,6 +288,13 @@ enum InterruptionPolicy {
     /// call, and another app taking over audio must not be undone.
     static func shouldResume(systemSaysShouldResume: Bool, wasPlaying: Bool) -> Bool {
         systemSaysShouldResume && wasPlaying
+    }
+
+    /// Headphones or a car that leave during a call: what played on them must
+    /// not go on from the phone's speaker afterwards. (A headset that only
+    /// switches over to the call is still there.)
+    static func staysPaused(afterDisconnect outputs: [AVAudioSession.Port]) -> Bool {
+        outputs.allSatisfy { $0 == .builtInSpeaker || $0 == .builtInReceiver }
     }
 }
 
@@ -206,22 +329,6 @@ enum StreamStartPolicy {
     }
 
     static let preferredForwardBufferDuration: TimeInterval = 0
-}
-
-enum LateProgressPolicy {
-    /// Playback starts at once from what the device knows; the server's copy
-    /// of the book arrives afterwards. Move to the server's position only if
-    /// it is genuinely different (listened on another device) and the listener
-    /// has barely started -- never yank someone who is already listening.
-    static let minimumJump: TimeInterval = 5
-    static let graceListening: TimeInterval = 30
-
-    static func seekTarget(startedAt: TimeInterval, currentPosition: TimeInterval, resolvedServerPosition: Int) -> TimeInterval? {
-        let target = TimeInterval(resolvedServerPosition)
-        guard abs(target - startedAt) > minimumJump else { return nil }
-        guard currentPosition - startedAt <= graceListening else { return nil }
-        return target
-    }
 }
 
 enum CarPlayPlaybackPlan {

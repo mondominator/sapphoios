@@ -8,6 +8,9 @@ final class MockURLProtocol: URLProtocol {
     static var requestHandler: ((URLRequest) throws -> (HTTPURLResponse, Data))?
     /// Captured requests for inspection
     static var capturedRequests: [URLRequest] = []
+    /// How long the answer to a request takes.
+    static var delay: ((URLRequest) -> TimeInterval)?
+    private var isStopped = false
 
     override class func canInit(with request: URLRequest) -> Bool {
         return true
@@ -19,7 +22,12 @@ final class MockURLProtocol: URLProtocol {
 
     override func startLoading() {
         MockURLProtocol.capturedRequests.append(request)
+        let delay = MockURLProtocol.delay?(request) ?? 0
+        guard delay > 0 else { return answer() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + delay) { if !self.isStopped { self.answer() } }
+    }
 
+    private func answer() {
         guard let handler = MockURLProtocol.requestHandler else {
             let error = NSError(domain: "MockURLProtocol", code: -1, userInfo: [NSLocalizedDescriptionKey: "No handler set"])
             client?.urlProtocol(self, didFailWithError: error)
@@ -36,10 +44,11 @@ final class MockURLProtocol: URLProtocol {
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() { isStopped = true }
 
     static func reset() {
         requestHandler = nil
+        delay = nil
         capturedRequests = []
     }
 }

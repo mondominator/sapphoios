@@ -85,6 +85,11 @@ struct AudiobookDetailView: View {
         }
         await audioPlayer.play(audiobook: displayBook, startPosition: startPosition)
         audioPlayer.showFullPlayer = true
+        // This screen may have been open since before the listener went on
+        // with the book on another device.
+        if startPosition == nil {
+            await audioPlayer.refreshAfterImmediateStart(audiobookId: displayBook.id)
+        }
     }
 
     private var progressPercent: Double {
@@ -1323,7 +1328,7 @@ struct AudiobookDetailView: View {
 
     private func markFinished() async {
         do {
-            try await api?.markFinished(audiobookId: displayBook.id)
+            try await audioPlayer.markFinished(audiobookId: displayBook.id)
             await loadFullAudiobook()
             showToast("Marked as finished")
         } catch {
@@ -1347,7 +1352,11 @@ struct AudiobookDetailView: View {
 
     private func clearProgress() async {
         do {
-            try await api?.clearProgress(audiobookId: displayBook.id)
+            try await audioPlayer.clearProgress(audiobookId: displayBook.id)
+            // Right at once, also if the refresh below fails.
+            var book = displayBook
+            book.progress = nil
+            fullAudiobook = book
             await loadFullAudiobook()
             showToast("Progress cleared")
         } catch {

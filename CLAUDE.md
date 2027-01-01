@@ -108,11 +108,22 @@ Sappho/
 - Background audio via AVAudioSession
 - Lock screen controls via MPRemoteCommandCenter
 - Progress syncs every 20 seconds (matching Android)
-- Failed syncs queue in `ProgressStore`, scoped to the account (server + user id),
-  and replay with `isReplay: true` so the server only lets them move forward.
-  Logout (`prepareForLogout()`) sends the final position, then clears the queue.
-- Start position = newer of server `progress.updated_at` and the locally saved
-  position (`ProgressReconciler`). Play on the already-loaded book resumes it.
+- Failed syncs queue in `ProgressStore`, scoped to the account (server + user id).
+  The queue goes out when the app opens, the network returns or another sync got
+  through. Logout (`prepareForLogout()`) sends the final position, then clears it.
+- More than one device (`PlacePolicy`, the same model as the Android app): the store
+  remembers the place the server was last known to have. The listener went on
+  elsewhere only if the server has another place than that; clocks are not compared
+  (a copy's `updated_at` only picks where to begin until the server has answered).
+- Play from a list, and play or a skip after more than 30 s paused, raise a
+  `placeQuestion`. It is asked at once, with every sync until there is an answer, and
+  when the network returns; while it is open nothing is sent without asking first.
+  Somebody who has listened for more than a moment is never moved.
+- `seek(to:)` is a place somebody picked and always counts; the player's own moves use
+  `move(to:)`. A paused player sends nothing unless it is moved.
+- Requests about places go out one by one (`inOrder`); only the newest per book is sent
+- Clearing and finishing save 0 as the newest local place (`startOver`); a finish the
+  server was not told about waits in the queue (`PendingFinishPolicy`)
 - End of audio marks the book finished only within 60 s of the known duration
   (`PlaybackCompletionPolicy`); an early end keeps the position and shows an error.
 - Never auto-resumes on route changes; interruption end resumes only if
@@ -141,7 +152,8 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 - Rejects non-200/206 responses, error bodies, truncated and too-short files
   (`DownloadValidator`); audits existing files on launch
 - Re-downloads when the server's `file_size` changes (replaced or merged file)
-- Stores files in Application Support
+- Stores files in Application Support, all named `.m4b`; the player gets the real
+  type from the first bytes (`DownloadedFileType`)
 - Player checks for local files first
 
 **HomeFeedStore** (`Domain/HomeFeed.swift`) - Home feed shared by the phone and CarPlay:

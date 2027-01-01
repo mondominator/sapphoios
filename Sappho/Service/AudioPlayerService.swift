@@ -84,8 +84,6 @@ class AudioPlayerService: NSObject {
     /// expire (7 days on the server), after which range requests get 401.
     private let staleStreamInterval: TimeInterval = 30 * 60
     private let progressStore = ProgressStore()
-    /// Where the current play request started, for `LateProgressPolicy`.
-    private var playStartedAt: TimeInterval = 0
     /// The cover URL whose artwork download is in flight, so the periodic
     /// Now Playing refresh doesn't start another one every few seconds.
     private var artworkFetchKey: String?
@@ -95,7 +93,33 @@ class AudioPlayerService: NSObject {
     private let notificationTokens = NotificationTokenBag()
 
     private var api: SapphoAPI?
+    /// The place last sent, or taken over from the server.
     private var lastSyncPosition: Int = 0
+    /// Set while the server has not said whether the listener went on with the
+    /// book elsewhere. Until then it is asked before a place is sent.
+    private var placeQuestion: PlaceQuestion?
+    /// Counts the places that were picked, or taken over from the server. An
+    /// answer to an earlier question says nothing about them.
+    private var placeChanges = 0
+    /// Counts loads, so what belonged to the book before is recognised.
+    private var loads = 0
+    private var seeksInFlight = 0
+    /// Where a seek on its way is going.
+    private var destination: TimeInterval?
+    /// The place to save and send.
+    private var place: TimeInterval { destination ?? position }
+    /// Getting the player ready before playback (new item, rewind). Pausing
+    /// cancels it.
+    private var startTask: Task<Void, Never>?
+    private var isStarting = false
+    /// Waits for the last request about a place: they go out one by one.
+    private var lastRequest: (() async -> Void)?
+    /// The newest place per book; an older one that still waits is not sent.
+    private var newestPlace: [Int: Int] = [:]
+    /// Sent, and not answered yet.
+    private var placesOnTheirWay: [Int: Int] = [:]
+    /// See `PlacePolicy.trustedPause`. Injectable for tests.
+    var trustedPause = PlacePolicy.trustedPause
     private let syncThreshold: Int = 20 // Sync every 20 seconds (matching Android)
     private var lastSavePosition: Int = 0
 
@@ -157,6 +181,9 @@ class AudioPlayerService: NSObject {
         api.onSignInChange { [weak self] in
             MainActor.assumeIsolated { self?.signInChanged() }
         }
+        NetworkMonitor.shared.onReturn = { [weak self] in
+            MainActor.assumeIsolated { self?.networkReturned() }
+        }
     }
 
     /// Who is listening.
@@ -169,8 +196,8 @@ class AudioPlayerService: NSObject {
         let listener = account
         account = api?.accountKey
         guard let audiobook = currentAudiobook, api?.isSignedIn != true || account != listener else { return }
-        if let listener, position > 0 {
-            progressStore.savePending(account: listener, audiobookId: audiobook.id, position: Int(position))
+        if let listener, place > 0, isPlaying {
+            progressStore.savePending(account: listener, audiobookId: audiobook.id, position: Int(place))
         }
         stop(syncProgress: false)
     }
@@ -205,7 +232,8 @@ class AudioPlayerService: NSObject {
         // refreshed token.
         let asset: AVURLAsset
         if isPlayingLocalFile {
-            asset = AVURLAsset(url: streamURL)
+            let type = DownloadedFileType.mimeType(leadingBytes: DownloadManager.leadingBytes(of: streamURL))
+            asset = AVURLAsset(url: streamURL, options: type.map { [AVURLAssetOverrideMIMETypeKey: $0] })
         } else {
             let headers = api?.authHeaders ?? [:]
             asset = AVURLAsset(url: streamURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
@@ -220,6 +248,7 @@ class AudioPlayerService: NSObject {
 
         // Create player
         player = AVPlayer(playerItem: item)
+        seeksInFlight = 0
         player?.allowsExternalPlayback = false // Force local decode + AirPlay audio routing (external playback fails with auth headers)
 
         return true
@@ -305,7 +334,10 @@ class AudioPlayerService: NSObject {
         isPlaying = false
         isBuffering = false
         updateNowPlayingInfo()
-        savePlaybackState()
+        if wasPlaying {
+            pausedAt = Date()
+            savePlaybackState()
+        }
         print("Playback failed: \(String(describing: error))")
 
         // HLS has its own recovery: reload the master if the file changed or
@@ -319,7 +351,7 @@ class AudioPlayerService: NSObject {
             let failedVersion = HLSRecoveryPolicy.fileVersion(inURI: event?.uri)
                 ?? HLSRecoveryPolicy.fileVersion(inURI: playerItem?.accessLog()?.events.last?.uri)
             let failedStatus = HLSRecoveryPolicy.httpStatus(comment: event?.errorComment, code: event?.errorStatusCode)
-            Task {
+            prepare { [self] in
                 await recoverFromHLSFailure(failedVersion: failedVersion, failedStatusCode: failedStatus, andPlay: wasPlaying)
             }
             return
@@ -330,7 +362,7 @@ class AudioPlayerService: NSObject {
             return
         }
         hasRetriedCurrentItem = true
-        Task {
+        prepare { [self] in
             await rebuildCurrentItem(andPlay: wasPlaying)
         }
     }
@@ -351,7 +383,7 @@ class AudioPlayerService: NSObject {
         }
         await api.ensureFreshToken()
         let probe = await api.probeHLSMaster(for: audiobook.id)
-        guard currentAudiobook?.id == audiobook.id else {
+        guard currentAudiobook?.id == audiobook.id, !Task.isCancelled else {
             isRecoveringHLS = false
             return
         }
@@ -383,24 +415,31 @@ class AudioPlayerService: NSObject {
     /// stream that sat paused long enough for its token to expire.
     private func rebuildCurrentItem(andPlay shouldPlay: Bool, refreshToken: Bool = true) async {
         guard let audiobook = currentAudiobook else { return }
-        let resumePosition = position
+        let load = loads
         if refreshToken, DownloadManager.shared.localURL(for: audiobook.id) == nil {
             await api?.ensureFreshToken()
         }
-        // The book may have changed while the token refreshed.
-        guard currentAudiobook?.id == audiobook.id else { return }
+        // The book may have changed while the token refreshed, or been paused.
+        guard load == loads, !Task.isCancelled else { return }
 
         stopTimeObserver()
         player?.pause()
-        guard setUpPlayer(for: audiobook) else { return }
-        if resumePosition > 0 {
-            await seek(to: resumePosition)
+        guard setUpPlayer(for: audiobook) else {
+            isPlaying = false
+            updateNowPlayingInfo()
+            return
         }
+        updateDuration(for: audiobook)
+        if place > 0 {
+            await move(to: place)
+        }
+        guard load == loads else { return }
         startTimeObserver()
-        if shouldPlay {
+        if shouldPlay, !Task.isCancelled {
             player?.play()
             player?.rate = playbackSpeed
             isPlaying = true
+            pausedAt = nil
         }
         updateNowPlayingInfo()
     }
@@ -410,7 +449,8 @@ class AudioPlayerService: NSObject {
         playbackError = nil
         takeAudio()
         hasRetriedCurrentItem = false
-        Task {
+        askAfterLongPause()
+        prepare { [self] in
             await rebuildCurrentItem(andPlay: true)
         }
     }
@@ -426,28 +466,30 @@ class AudioPlayerService: NSObject {
             explicitStart: startPosition
         ) {
             guard !isPlaying else { return }
-            // Still honour a newer position from another device: the caller's
-            // copy of the server progress wins only if its timestamp is newer
-            // than what this device saved.
-            let target = TimeInterval(resolvedStartPosition(for: audiobook))
-            if audiobook.progress != nil, abs(target - position) > 5 {
-                if player != nil {
-                    await seek(to: target)
-                } else {
-                    position = target
-                }
+            // Still honour a newer place from another device in the caller's copy.
+            if let place = newerPlace(in: audiobook, than: claim(on: audiobook.id, here: Int(position))) {
+                let load = loads
+                await takeOver(place, server: audiobook.progress)
+                guard load == loads else { return }
+                placeQuestion = PlaceQuestion(
+                    claim: PlaceClaim(here: place, known: audiobook.progress?.position), startedAt: place
+                )
             }
             resume()
             return
         }
 
-        // Seek to the explicit start, else the newer of the server's position
-        // and the one saved on this device. Resolved before stop(), which
-        // clears the saved "last played" slot.
-        let seekPosition = startPosition ?? TimeInterval(resolvedStartPosition(for: audiobook))
-
-        // Stop current playback
+        // Stop current playback. It saves the place of a book that plays.
+        let untimed = untimedPlace(of: audiobook.id)
         stop()
+
+        // Seek to the explicit start, else where this device left the book,
+        // unless the caller's copy knows a newer place. That copy can be an old
+        // one, so the server is asked either way (`refreshAfterImmediateStart`).
+        var saved = savedClaim(on: audiobook.id, untimed: untimed)
+        let newer = newerPlace(in: audiobook, than: saved)
+        let seekPosition = startPosition
+            ?? TimeInterval(newer ?? startingPoint(saved.here ?? 0, of: audiobook))
 
         // A download that no longer matches the server's file (replaced, or a
         // multi-file book since merged) must not be played; stream instead
@@ -477,14 +519,24 @@ class AudioPlayerService: NSObject {
         position = seekPosition
         isPlaying = true
         isBuffering = !isPlayingLocalFile
-        playStartedAt = seekPosition
+        pausedAt = nil
+        // Nothing to send before some listening: this place may be an old one.
+        lastSyncPosition = Int(seekPosition)
+        if startPosition == nil {
+            if let newer {
+                keep(server: audiobook.progress)
+                saved = PlaceClaim(here: newer, known: audiobook.progress?.position)
+            }
+            placeQuestion = PlaceQuestion(claim: saved, startedAt: Int(seekPosition))
+        }
         updateNowPlayingInfo()
 
+        let load = loads
         if seekPosition > 0 {
-            await seek(to: seekPosition)
+            await move(to: seekPosition)
         }
         // Stopped, or another book started, while the seek waited.
-        guard currentAudiobook?.id == audiobook.id else { return }
+        guard load == loads else { return }
 
         // Start playback and apply user's speed setting (play() sets rate to
         // 1.0, so we must set playbackSpeed after) -- unless the listener
@@ -529,94 +581,235 @@ class AudioPlayerService: NSObject {
     /// copy of the book in the background: pick up chapters, and a newer
     /// position from another device if the listener has barely started.
     func refreshAfterImmediateStart(audiobookId: Int, timeout: TimeInterval = 15) async {
-        guard let api, NetworkMonitor.shared.isConnected else { return }
-        let localAtStart = api.accountKey.flatMap { progressStore.localProgress(account: $0, audiobookId: audiobookId) }
-        let startedAt = playStartedAt
-        guard let fresh = try? await Deadline.run(seconds: timeout, { try await api.getAudiobook(id: audiobookId) }),
-              currentAudiobook?.id == audiobookId else { return }
+        guard currentAudiobook?.id == audiobookId else { return }
+        await askServer(timeout: timeout)
+    }
+
+    // MARK: - Listening on more than one device
+
+    private struct PlaceQuestion {
+        let claim: PlaceClaim
+        /// Where the listener set off; nil once they must not be moved.
+        var startedAt: Int?
+    }
+
+    /// Ask the server whether the listener went on with the book elsewhere,
+    /// and go there. Without an answer the question stays, and is asked again
+    /// with the next place that is due (`deliver`).
+    private func askServer(timeout: TimeInterval = 8) async {
+        guard let id = currentAudiobook?.id, let api, NetworkMonitor.shared.isConnected else { return }
+        let load = loads
+        let changes = placeChanges
+        guard let fresh = try? await Deadline.run(seconds: timeout, { try await api.getAudiobook(id: id) }),
+              load == loads else { return }
 
         if currentAudiobook?.chapters?.isEmpty ?? true, let chapters = fresh.chapters, !chapters.isEmpty {
             currentAudiobook = currentAudiobook?.withChapters(chapters)
             updateCurrentChapter()
         }
-        let serverPosition = ProgressReconciler.resolve(
-            serverPosition: fresh.progress?.position,
-            serverUpdatedAt: fresh.progress?.updatedAt,
-            local: localAtStart
-        )
-        if let target = LateProgressPolicy.seekTarget(startedAt: startedAt, currentPosition: position, resolvedServerPosition: serverPosition) {
-            await seek(to: target)
+        // Picked another place meanwhile: that one counts.
+        guard let question = placeQuestion, changes == placeChanges else { return }
+        switch answer(to: question, position: Int(position), server: fresh) {
+        case .stay:
+            placeQuestion = nil
+            if let account = api.accountKey {
+                progressStore.serverHas(fresh.progress?.position ?? 0, account: account, audiobookId: id)
+            }
+        case .move(let place):
+            await takeOver(place, server: fresh.progress)
+        case .wait:
+            break
         }
     }
 
+    private func answer(to question: PlaceQuestion, position: Int, server book: Audiobook) -> PlaceAnswer {
+        PlacePolicy.answer(
+            question.claim, startedAt: question.startedAt, position: position,
+            server: book.progress, knownDuration: knownDuration(of: book)
+        )
+    }
+
+    /// The place in a paused player may be an old one by now.
+    private func askAfterLongPause() {
+        guard let id = currentAudiobook?.id, !isPlaying,
+              pausedAt.map({ Date().timeIntervalSince($0) > trustedPause }) ?? true else { return }
+        placeQuestion = PlaceQuestion(claim: claim(on: id, here: Int(position)), startedAt: Int(position))
+        // No sync of its own until the answer has had time to arrive.
+        lastSyncPosition = Int(position)
+    }
+
+    private func claim(on audiobookId: Int, here: Int?) -> PlaceClaim {
+        guard let account = api?.accountKey else { return PlaceClaim(here: here) }
+        return PlaceClaim(
+            here: here,
+            isUnsent: progressStore.isUnsent(account: account, audiobookId: audiobookId),
+            known: progressStore.knownServerPlace(account: account, audiobookId: audiobookId),
+            pending: progressStore.pending(account: account)[audiobookId] ?? placesOnTheirWay[audiobookId]
+        )
+    }
+
+    private func savedPlace(of audiobookId: Int) -> LocalProgress? {
+        api?.accountKey.flatMap { progressStore.localProgress(account: $0, audiobookId: audiobookId) }
+    }
+
+    /// Builds before 1.0.1 kept only an untimed "last played" position.
+    private func untimedPlace(of audiobookId: Int) -> Int? {
+        let lastId = UserDefaults.standard.integer(forKey: Self.lastAudiobookIdKey)
+        return lastId == audiobookId ? UserDefaults.standard.integer(forKey: Self.lastPositionKey) : nil
+    }
+
+    /// The claim on a book that is not loaded.
+    private func savedClaim(on audiobookId: Int, untimed: Int?) -> PlaceClaim {
+        let saved = savedPlace(of: audiobookId)
+        var result = claim(on: audiobookId, here: saved?.position ?? untimed)
+        if saved == nil, untimed != nil { result.isUnsent = true }
+        return result
+    }
+
+    /// The place in a copy of the book, if the listener got there elsewhere.
+    /// The copy has no more than its time to tell how old it is, so this is
+    /// only where to begin while the server is asked.
+    private func newerPlace(in audiobook: Audiobook, than claim: PlaceClaim) -> Int? {
+        guard let progress = audiobook.progress else { return nil }
+        if let here = claim.here {
+            if claim.ours.contains(where: { PlacePolicy.isSame($0, progress.position) }) { return nil }
+            let newest = ProgressReconciler.resolve(
+                serverPosition: progress.position,
+                serverUpdatedAt: progress.updatedAt,
+                local: savedPlace(of: audiobook.id).map { LocalProgress(position: here, updatedAt: $0.updatedAt) },
+                untimedLocal: here
+            )
+            if newest == here { return nil }
+        }
+        let place = PlacePolicy.place(claim, server: progress, knownDuration: knownDuration(of: audiobook))
+        return place == claim.here ? nil : startingPoint(place, of: audiobook)
+    }
+
+    private func startingPoint(_ position: Int, of audiobook: Audiobook) -> Int {
+        ReplayPolicy.startPosition(
+            position,
+            completed: audiobook.progress?.isCompleted == true,
+            knownDuration: knownDuration(of: audiobook)
+        )
+    }
+
+    private func knownDuration(of audiobook: Audiobook) -> TimeInterval? {
+        PlaybackCompletionPolicy.knownDuration(bookDuration: audiobook.duration, chapters: audiobook.chapters)
+    }
+
+    /// Go to a place that came from the server.
+    private func takeOver(_ place: Int, server: Progress?) async {
+        guard let id = currentAudiobook?.id else { return }
+        placeChanges += 1
+        placeQuestion = nil
+        lastSyncPosition = place
+        position = TimeInterval(place)
+        destination = nil
+        // What still waits here is over.
+        _ = newPlace(of: id)
+        if let account = api?.accountKey { progressStore.removePending(account: account, audiobookId: id) }
+        keep(server: server)
+        await move(to: TimeInterval(place))
+    }
+
+    /// Save the current place as one the server has had since `server`'s time.
+    private func keep(server: Progress?) {
+        guard let id = currentAudiobook?.id else { return }
+        if let account = api?.accountKey {
+            progressStore.serverHas(server?.position ?? 0, account: account, audiobookId: id)
+        }
+        savePlaybackState(at: ProgressReconciler.parseServerTimestamp(server?.updatedAt) ?? Date())
+    }
+
+    // MARK: - Pause and resume
+
     func pause() {
+        wasPlayingBeforeInterruption = false
         player?.pause()
+        playbackStopped()
+    }
+
+    /// Paused by the listener, a call or a disconnected device. Nothing is
+    /// recorded when it was paused already.
+    private func playbackStopped() {
+        cancelStart()
+        let wasPlaying = isPlaying
         isPlaying = false
-        pausedAt = Date()
+        if wasPlaying {
+            pausedAt = Date()
+            recordPlace()
+        }
         updateNowPlayingInfo()
-        syncProgressToServer()
-        savePlaybackState()
+    }
+
+    private func cancelStart() {
+        startTask?.cancel()
+        startTask = nil
+        isStarting = false
+    }
+
+    /// Runs what has to happen before playback, and asks the server about the
+    /// place once it plays.
+    private func prepare(_ work: @escaping @MainActor () async -> Void) {
+        cancelStart()
+        isStarting = true
+        startTask = Task {
+            await work()
+            guard !Task.isCancelled else { return }
+            isStarting = false
+            if placeQuestion != nil { await askServer() }
+        }
     }
 
     func resume() {
+        start(rewinding: true)
+    }
+
+    private func start(rewinding: Bool) {
         guard currentAudiobook != nil else { return }
+        if isPlaying {
+            // Only if the player stopped without saying so.
+            if !isStarting, seeksInFlight == 0, player?.rate == 0 { startPlayer() }
+            return
+        }
+        wasPlayingBeforeInterruption = false
+        askAfterLongPause()
         playbackError = nil
         takeAudio()
 
         // A stream paused long enough may carry an expired token in its
-        // request headers; rebuild it with a fresh one before playing.
+        // request headers; rebuild it with a fresh one before playing. There
+        // is no player at all after a relaunch.
         let streamWentStale = !isPlayingLocalFile
             && pausedAt.map { Date().timeIntervalSince($0) > staleStreamInterval } == true
-        if player != nil, streamWentStale || playerItem?.status == .failed {
-            self.pausedAt = nil
-            Task {
-                await rebuildCurrentItem(andPlay: true)
-            }
-            return
-        }
+        let needsItem = player == nil || streamWentStale || playerItem?.status == .failed
         pausedAt = nil
-
-        // If player was destroyed (e.g. app was killed and restored), recreate it
-        if player == nil, let audiobook = currentAudiobook {
-            let savedPosition = position
-            Task {
-                // Re-check inside the task: a rapid second resume() call spawns
-                // its own task before this one runs, and setting up twice would
-                // leak the first player and its KVO registrations.
-                guard player == nil else { return }
-                // Re-create player without calling stop() to avoid clearing currentAudiobook
-                guard setUpPlayer(for: audiobook) else { return }
-
-                updateDuration(for: audiobook)
-                if savedPosition > 0 {
-                    await seek(to: savedPosition)
-                }
-                player?.play()
-                player?.rate = playbackSpeed
-                isPlaying = true
-                startTimeObserver()
-                updateNowPlayingInfo()
-            }
-            return
-        }
+        isPlaying = true
 
         // Apply rewind-on-resume setting
-        let rewindSeconds = UserDefaults.standard.integer(forKey: "rewindOnResume")
-        if rewindSeconds > 0 && position > TimeInterval(rewindSeconds) {
-            let newPosition = position - TimeInterval(rewindSeconds)
-            Task {
-                await seek(to: newPosition)
-                player?.play()
-                player?.rate = playbackSpeed
-                isPlaying = true
-                updateNowPlayingInfo()
+        let rewindSeconds = TimeInterval(UserDefaults.standard.integer(forKey: "rewindOnResume"))
+        if needsItem {
+            let hadPlayer = player != nil
+            prepare { [self] in
+                await rebuildCurrentItem(andPlay: true, refreshToken: hadPlayer)
             }
-            return
+        } else if rewinding, rewindSeconds > 0, position > rewindSeconds {
+            let newPosition = position - rewindSeconds
+            placeQuestion?.startedAt? -= Int(rewindSeconds)
+            prepare { [self] in
+                await move(to: newPosition)
+                if !Task.isCancelled { startPlayer() }
+            }
+        } else {
+            startPlayer()
+            prepare {}
         }
+        updateNowPlayingInfo()
+    }
 
+    private func startPlayer() {
         player?.play()
         player?.rate = playbackSpeed
-        isPlaying = true
         updateNowPlayingInfo()
     }
 
@@ -629,9 +822,16 @@ class AudioPlayerService: NSObject {
     }
 
     func stop(syncProgress: Bool = true) {
-        if syncProgress {
-            syncProgressToServer()
+        if syncProgress, isPlaying {
+            recordPlace()
         }
+        cancelStart()
+        loads += 1
+        placeChanges += 1
+        placeQuestion = nil
+        seeksInFlight = 0
+        destination = nil
+        wasPlayingBeforeInterruption = false
 
         player?.pause()
         stopTimeObserver()
@@ -658,14 +858,44 @@ class AudioPlayerService: NSObject {
         UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
     }
 
+    /// Go to a place the listener picked. It counts from now on, whatever
+    /// happened elsewhere.
     func seek(to time: TimeInterval) async {
+        placeChanges += 1
+        placeQuestion = nil
+        let isHere = await move(to: time)
+        if isHere, !isPlaying { recordPlace() }
+    }
+
+    /// False when the book was stopped or replaced meanwhile.
+    @discardableResult
+    private func move(to time: TimeInterval) async -> Bool {
+        let load = loads
+        let seeking = player
+        seeksInFlight += 1
+        destination = time
         let cmTime = CMTime(seconds: time, preferredTimescale: 1000)
         // Exact in every mode, so a position resumes at the same spot on
         // progressive and HLS (see SeekPolicy).
         await player?.seek(to: cmTime, toleranceBefore: SeekPolicy.toleranceBefore, toleranceAfter: SeekPolicy.toleranceAfter)
+        guard load == loads else { return false }
+        if player === seeking { seeksInFlight -= 1 }
+        if destination == time { destination = nil }
         position = time
         updateNowPlayingInfo()
-        updateCurrentChapter()
+        updateCurrentChapter(afterSeek: true)
+        return true
+    }
+
+    /// A skip goes on from a place, it does not pick one: after a long pause
+    /// the server is asked first.
+    private func skip(to target: TimeInterval) {
+        if placeQuestion?.startedAt == nil { askAfterLongPause() }
+        placeQuestion?.startedAt? += Int(target - place)
+        Task {
+            let isHere = await move(to: target)
+            if isHere, !isPlaying { recordPlace() }
+        }
     }
 
     /// One VoiceOver swipe on the position of the book, or of the chapter that
@@ -684,17 +914,11 @@ class AudioPlayerService: NSObject {
     }
 
     func skipForward(seconds: TimeInterval = 30) {
-        let newPosition = PositionMath.skipForwardTarget(from: position, seconds: seconds, bookLength: duration)
-        Task {
-            await seek(to: newPosition)
-        }
+        skip(to: PositionMath.skipForwardTarget(from: place, seconds: seconds, bookLength: duration))
     }
 
     func skipBackward(seconds: TimeInterval = 15) {
-        let newPosition = max(position - seconds, 0)
-        Task {
-            await seek(to: newPosition)
-        }
+        skip(to: max(place - seconds, 0))
     }
 
     func setPlaybackSpeed(_ speed: Float) {
@@ -751,38 +975,30 @@ class AudioPlayerService: NSObject {
 
     // MARK: - State Persistence
 
-    private func savePlaybackState() {
+    /// Save the place here and on the server. Only for news (somebody listened,
+    /// or moved): a paused player's place was sent when it was paused, and since
+    /// then the listener may have gone on with the book on another device.
+    private func recordPlace() {
+        lastSyncPosition = Int(place)
+        syncProgressToServer()
+        savePlaybackState()
+    }
+
+    private func savePlaybackState(at date: Date = Date()) {
         guard let audiobook = currentAudiobook else {
             UserDefaults.standard.removeObject(forKey: Self.lastAudiobookIdKey)
             UserDefaults.standard.removeObject(forKey: Self.lastPositionKey)
             return
         }
-        let pos = Int(position)
+        let pos = Int(place)
         UserDefaults.standard.set(audiobook.id, forKey: Self.lastAudiobookIdKey)
         UserDefaults.standard.set(pos, forKey: Self.lastPositionKey)
         if let account = api?.accountKey {
-            progressStore.saveLocal(account: account, audiobookId: audiobook.id, position: pos)
+            progressStore.saveLocal(account: account, audiobookId: audiobook.id, position: pos, at: date)
         }
 
         // Keep downloaded book metadata in sync
         DownloadManager.shared.updatePosition(audiobookId: audiobook.id, position: pos)
-    }
-
-    /// The position to start a book from: the newer of the server's position
-    /// and the one this device saved (by timestamp). Local wins after offline
-    /// listening or a kill within the 20 s sync interval; the server wins
-    /// after listening on another device.
-    private func resolvedStartPosition(for audiobook: Audiobook) -> Int {
-        let local = api?.accountKey.flatMap { progressStore.localProgress(account: $0, audiobookId: audiobook.id) }
-        // Builds before 1.0.1 kept only an untimed "last played" position.
-        let lastId = UserDefaults.standard.integer(forKey: Self.lastAudiobookIdKey)
-        let untimed = lastId == audiobook.id ? UserDefaults.standard.integer(forKey: Self.lastPositionKey) : nil
-        return ProgressReconciler.resolve(
-            serverPosition: audiobook.progress?.position,
-            serverUpdatedAt: audiobook.progress?.updatedAt,
-            local: local,
-            untimedLocal: untimed
-        )
     }
 
     /// Restore last played audiobook on app launch. Call after configure(api:).
@@ -803,10 +1019,12 @@ class AudioPlayerService: NSObject {
             let local = api.accountKey.flatMap { progressStore.localProgress(account: $0, audiobookId: audiobookId) }
             let saved = UserDefaults.standard.integer(forKey: Self.lastPositionKey)
             position = TimeInterval(local?.position ?? max(saved, cached.progress?.position ?? 0))
+            lastSyncPosition = Int(position)
             updateDuration(for: cached)
             updateCurrentChapter()
         }
 
+        let restoredPosition = position
         let audiobook: Audiobook
         let fetchedFromServer: Bool
         do {
@@ -827,8 +1045,13 @@ class AudioPlayerService: NSObject {
         guard currentAudiobook == nil || currentAudiobook?.id == audiobookId, player == nil else { return }
 
         currentAudiobook = audiobook
-        if fetchedFromServer {
-            position = TimeInterval(resolvedStartPosition(for: audiobook))
+        if position != restoredPosition {
+            // Skipped or picked a place meanwhile.
+        } else if fetchedFromServer {
+            let claim = savedClaim(on: audiobookId, untimed: untimedPlace(of: audiobookId))
+            let place = PlacePolicy.place(claim, server: audiobook.progress, knownDuration: knownDuration(of: audiobook))
+            position = TimeInterval(startingPoint(place, of: audiobook))
+            if place != claim.here { keep(server: audiobook.progress) }
         } else {
             // Cached metadata has no server timestamp; this device's saved
             // position is the best we have.
@@ -836,6 +1059,7 @@ class AudioPlayerService: NSObject {
             let saved = UserDefaults.standard.integer(forKey: Self.lastPositionKey)
             position = TimeInterval(local?.position ?? max(saved, audiobook.progress?.position ?? 0))
         }
+        lastSyncPosition = Int(position)
         updateDuration(for: audiobook)
         updateCurrentChapter()
 
@@ -857,9 +1081,12 @@ class AudioPlayerService: NSObject {
         timeObserver = player?.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
             // Callback queue is explicitly .main, so it's safe to assume main-actor isolation.
             MainActor.assumeIsolated {
-                guard let self = self, self.playerItem === currentItem else { return }
+                // During a seek the time is the one before it.
+                guard let self = self, self.playerItem === currentItem, self.seeksInFlight == 0 else { return }
                 self.position = time.seconds
                 self.updateCurrentChapter()
+                // Paused, this only reports a seek, which `seek` takes care of.
+                guard self.isPlaying else { return }
                 self.checkProgressSync()
                 // Save to UserDefaults and refresh Now Playing info every ~5 seconds
                 let currentPos = Int(time.seconds)
@@ -884,17 +1111,14 @@ class AudioPlayerService: NSObject {
         currentChapter.map { (currentAudiobook?.chapters ?? []).title(of: $0) }
     }
 
-    private func updateCurrentChapter() {
+    private func updateCurrentChapter(afterSeek: Bool = false) {
         guard let chapters = currentAudiobook?.chapters else { return }
         let previousChapter = currentChapter
-        currentChapter = chapters.last { chapter in
-            position >= chapter.startTime
-        }
-        // End-of-chapter sleep: pause when chapter changes
-        if sleepAtEndOfChapter,
-           let prev = previousChapter,
-           let curr = currentChapter,
-           prev.id != curr.id {
+        currentChapter = ChapterPolicy.chapter(at: position, in: chapters)
+        // End-of-chapter sleep: pause when the chapter was heard to its end.
+        // Going to another one is not that.
+        if sleepAtEndOfChapter, isPlaying, !afterSeek,
+           ChapterPolicy.hasEnded(previousChapter, now: currentChapter) {
             pause()
             cancelSleepTimer()
         }
@@ -908,40 +1132,134 @@ class AudioPlayerService: NSObject {
         }
     }
 
+    /// A place on its way to the server.
+    private struct PlaceSave {
+        let audiobookId: Int
+        let account: String
+        let position: Int
+        let state: String
+        let question: PlaceQuestion?
+        let changes: Int
+        let number: Int
+    }
+
+    private func currentPlace(account: String, state: String) -> PlaceSave? {
+        currentAudiobook.map {
+            PlaceSave(
+                audiobookId: $0.id, account: account, position: Int(place), state: state,
+                question: placeQuestion, changes: placeChanges, number: newPlace(of: $0.id)
+            )
+        }
+    }
+
+    private func newPlace(of audiobookId: Int) -> Int {
+        newestPlace[audiobookId, default: 0] += 1
+        return newestPlace[audiobookId, default: 0]
+    }
+
+    /// Requests about places go out one by one: an older place must not arrive
+    /// after a newer one, or after the book was finished or cleared.
+    @discardableResult
+    private func inOrder<T: Sendable>(_ work: @escaping @MainActor () async throws -> T) -> Task<T, Error> {
+        let before = lastRequest
+        let task = Task {
+            await before?()
+            return try await work()
+        }
+        lastRequest = { _ = try? await task.value }
+        return task
+    }
+
     private func syncProgressToServer() {
-        guard let audiobook = currentAudiobook, let api = api else { return }
         // Capture the account now: if this request fails after a logout, the
         // retry entry must belong to the account that made it, never to
         // whoever signs in next.
-        guard let account = api.accountKey else { return }
-        let pos = Int(position)
-        let state = isPlaying ? "playing" : "paused"
-        let store = progressStore
+        guard let api, let account = api.accountKey,
+              let save = currentPlace(account: account, state: isPlaying ? "playing" : "paused") else { return }
+        inOrder { await self.send(save, api: api) }
+    }
 
-        Task {
-            do {
-                try await api.asOneJob(account: account) {
-                    try await api.updateProgress(audiobookId: audiobook.id, position: pos, state: state)
-                }
-                // Clear any pending sync for this book on success
-                store.removePending(account: account, audiobookId: audiobook.id)
-            } catch {
-                // Queue for later retry
-                store.savePending(account: account, audiobookId: audiobook.id, position: pos)
-                print("Failed to sync progress (queued for retry): \(error)")
+    private func send(_ save: PlaceSave, api: SapphoAPI) async {
+        let id = save.audiobookId
+        guard newestPlace[id] == save.number else { return }
+        defer { placesOnTheirWay[id] = nil }
+        do {
+            let (answer, book) = try await api.asOneJob(account: save.account) {
+                try await self.deliver(save, api: api)
             }
+            let isNewest = newestPlace[id] == save.number
+            let isCurrent = currentAudiobook?.id == id && placeChanges == save.changes
+            if isNewest { progressStore.removePending(account: save.account, audiobookId: id) }
+            switch answer {
+            case .stay:
+                // The server ignores the first seconds.
+                if save.position >= PlacePolicy.firstSavedPlace {
+                    progressStore.serverHas(save.position, account: save.account, audiobookId: id)
+                }
+                if isCurrent { placeQuestion = nil }
+            case .move(let place):
+                if isCurrent {
+                    await takeOver(place, server: book?.progress)
+                } else if isNewest, currentAudiobook?.id != id {
+                    keep(place, of: id, account: save.account, server: book?.progress)
+                }
+            case .wait:
+                break
+            }
+            // The server is there again: the rest of the queue can go too.
+            if !progressStore.pending(account: save.account).isEmpty { syncPendingProgress() }
+        } catch {
+            guard newestPlace[id] == save.number else { return }
+            // Queue for later retry
+            progressStore.savePending(account: save.account, audiobookId: id, position: save.position)
+            if currentAudiobook?.id == id, placeQuestion == nil {
+                placeQuestion = PlaceQuestion(claim: claim(on: id, here: save.position), startedAt: nil)
+            }
+            print("Failed to sync progress (queued for retry): \(error)")
         }
+    }
+
+    /// Asks the server about the place first if nothing has confirmed it yet,
+    /// and sends it only when it may be overwritten.
+    private func deliver(_ save: PlaceSave, api: SapphoAPI) async throws -> (PlaceAnswer, Audiobook?) {
+        let id = save.audiobookId
+        // Finishing sets the place to the start, so it goes first.
+        try await sendPendingFinish(of: id, account: save.account, api: api)
+        let isConfirmed = currentAudiobook?.id == id && placeQuestion == nil && placeChanges == save.changes
+        var book: Audiobook?
+        if let question = save.question, !isConfirmed {
+            let fresh = try await api.getAudiobook(id: id)
+            let place = answer(to: question, position: save.position, server: fresh)
+            guard place == .stay else { return (place, fresh) }
+            book = fresh
+        }
+        placesOnTheirWay[id] = save.position
+        try await api.updateProgress(audiobookId: id, position: save.position, state: save.state)
+        return (.stay, book)
+    }
+
+    /// The same as `takeOver`, for a book that is not loaded.
+    private func keep(_ place: Int, of audiobookId: Int, account: String, server: Progress?) {
+        progressStore.serverHas(server?.position ?? 0, account: account, audiobookId: audiobookId)
+        progressStore.saveLocal(
+            account: account, audiobookId: audiobookId, position: place,
+            at: ProgressReconciler.parseServerTimestamp(server?.updatedAt) ?? Date()
+        )
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: place)
     }
 
     /// Send the current position and wait for it (bounded), for logout: the
     /// request has to go out while the session still exists.
-    private func syncProgressNow(timeout: TimeInterval = 5) async {
-        guard let audiobook = currentAudiobook, let api = api, api.accountKey != nil else { return }
-        let pos = Int(position)
+    private func syncProgressNow(wasListening: Bool, timeout: TimeInterval = 5) async {
+        guard let id = currentAudiobook?.id, let api, let account = api.accountKey else { return }
+        guard wasListening || progressStore.pending(account: account)[id] != nil else { return }
+        // A place that still waits is an older one, like the rest of the queue.
+        if !wasListening, placeQuestion == nil {
+            placeQuestion = PlaceQuestion(claim: claim(on: id, here: Int(position)), startedAt: Int(position))
+        }
+        guard let save = currentPlace(account: account, state: "stopped") else { return }
         await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try? await api.updateProgress(audiobookId: audiobook.id, position: pos, state: "stopped")
-            }
+            group.addTask { await self.send(save, api: api) }
             group.addTask {
                 try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
             }
@@ -953,49 +1271,145 @@ class AudioPlayerService: NSObject {
     // MARK: - Pending Sync Queue
 
     /// Flush any progress updates that failed to sync while offline, for the
-    /// signed-in account only.
-    ///
-    /// Each is sent with `isReplay`, so the server applies it only if it moves
-    /// the position forward: listening done on another device since must not
-    /// be erased by a phone reconnecting with an hours-old position.
-    /// Entries are synced sequentially in a single task so the queue's
-    /// read-modify-write updates never interleave and resurrect removed entries.
+    /// signed-in account only. Called when the app is opened, when the network
+    /// returns and when another place got through.
     func syncPendingProgress() {
-        guard let api = api, let account = api.accountKey else { return }
+        guard let api, let account = api.accountKey else { return }
         progressStore.migrateLegacyPending(to: account)
-        let pending = progressStore.pending(account: account)
-        guard !pending.isEmpty else { return }
-        let store = progressStore
+        for audiobookId in progressStore.pending(account: account).keys {
+            inOrder { await self.sendPending(of: audiobookId, account: account, api: api) }
+        }
+    }
 
-        Task {
-            for (audiobookId, position) in pending {
-                // Logged out (or switched account) mid-flush: stop.
-                guard api.isSignedIn, api.accountKey == account else { return }
-                do {
-                    try await api.asOneJob(account: account) {
-                        try await api.updateProgress(audiobookId: audiobookId, position: position, state: "paused", isReplay: true)
-                    }
-                    store.removePending(account: account, audiobookId: audiobookId)
-                    print("Synced pending progress for audiobook \(audiobookId) at \(position)s")
-                } catch let error as APIError {
-                    // Distinguish "cannot reach the server yet" from "the server
-                    // answered, and the answer will never change".
-                    //
-                    // 404/410 mean the book is gone, so the entry can never
-                    // succeed; drop it rather than retry it forever (a book
-                    // removed and re-added under a new id once kept the phone
-                    // posting to the dead id indefinitely). Anything else
-                    // (including 401, which the API layer refreshes) stays
-                    // queued for the next attempt.
-                    if case let .httpError(statusCode, _, _) = error, statusCode == 404 || statusCode == 410 {
-                        store.removePending(account: account, audiobookId: audiobookId)
-                        print("Dropped pending progress for audiobook \(audiobookId): server returned \(statusCode)")
-                    }
-                } catch {
-                    // Still offline — will retry next time
+    private func networkReturned() {
+        syncPendingProgress()
+        if placeQuestion != nil { Task { await askServer() } }
+    }
+
+    /// Listening done on another device since must not be erased by a phone
+    /// reconnecting with an hours-old position, so the server is asked first.
+    private func sendPending(of audiobookId: Int, account: String, api: SapphoAPI) async {
+        // Logged out (or switched account) meanwhile, or sent already.
+        guard api.isSignedIn, api.accountKey == account,
+              let position = progressStore.pending(account: account)[audiobookId] else { return }
+        do {
+            try await api.asOneJob(account: account) {
+                try await self.sendPendingFinish(of: audiobookId, account: account, api: api)
+                // 0 is a finish with nothing heard since.
+                guard position > 0 else { return }
+                let book = try await api.getAudiobook(id: audiobookId)
+                let server = book.progress?.position ?? 0
+                let known = self.progressStore.knownServerPlace(account: account, audiobookId: audiobookId)
+                let claim = PlaceClaim(here: position, isUnsent: true, known: known, pending: position)
+                let place = PlacePolicy.place(claim, server: book.progress, knownDuration: self.knownDuration(of: book))
+                if place == position {
+                    // Forward only, unless nothing has happened elsewhere.
+                    let isUnchanged = known.map { PlacePolicy.isSame($0, server) } ?? false
+                    try await api.updateProgress(audiobookId: audiobookId, position: position, state: "paused", isReplay: !isUnchanged)
+                    self.progressStore.serverHas(position, account: account, audiobookId: audiobookId)
+                } else if self.currentAudiobook?.id != audiobookId {
+                    self.keep(place, of: audiobookId, account: account, server: book.progress)
                 }
             }
+            print("Synced pending progress for audiobook \(audiobookId) at \(position)s")
+        } catch let error as APIError {
+            // Distinguish "cannot reach the server yet" from "the server
+            // answered, and the answer will never change".
+            //
+            // 404/410 mean the book is gone, so the entry can never
+            // succeed; drop it rather than retry it forever (a book
+            // removed and re-added under a new id once kept the phone
+            // posting to the dead id indefinitely). Anything else
+            // (including 401, which the API layer refreshes) stays
+            // queued for the next attempt.
+            guard case let .httpError(statusCode, _, _) = error, statusCode == 404 || statusCode == 410 else { return }
+            print("Dropped pending progress for audiobook \(audiobookId): server returned \(statusCode)")
+        } catch {
+            return // Still offline — will retry next time
         }
+        // Finished again meanwhile: that waits on.
+        if progressStore.pending(account: account)[audiobookId] == position {
+            progressStore.removePending(account: account, audiobookId: audiobookId)
+        }
+    }
+
+    /// Tell the server about a finish it has not heard of, unless the book was
+    /// listened to on another device since. It waits on when this fails.
+    private func sendPendingFinish(of audiobookId: Int, account: String, api: SapphoAPI) async throws {
+        guard let finishedAt = progressStore.pendingFinish(account: account, audiobookId: audiobookId) else { return }
+        let book = try await api.getAudiobook(id: audiobookId)
+        if PendingFinishPolicy.shouldSend(
+            known: progressStore.knownServerPlace(account: account, audiobookId: audiobookId),
+            server: book.progress,
+            knownDuration: knownDuration(of: book)
+        ) {
+            try await api.markFinished(audiobookId: audiobookId)
+            progressStore.serverHas(0, account: account, audiobookId: audiobookId)
+        }
+        // Keeps what was heard since, and a finish from a moment ago.
+        guard progressStore.pendingFinish(account: account, audiobookId: audiobookId) == finishedAt else { return }
+        let heardSince = progressStore.pending(account: account)[audiobookId] ?? 0
+        progressStore.removePending(account: account, audiobookId: audiobookId)
+        if heardSince > 0 {
+            progressStore.savePending(account: account, audiobookId: audiobookId, position: heardSince)
+        }
+    }
+
+    // MARK: - Starting over
+
+    /// A change to a book that somebody asked for, sent when the requests
+    /// before it are done. Somebody else may be signed in by then: it is sent
+    /// for the one who asked or not at all, and throws if they are gone.
+    private func change<T: Sendable>(_ work: @escaping @MainActor (SapphoAPI, String) async throws -> T) async throws -> T {
+        guard let api, let account = api.accountKey else { throw APIError.notAuthenticated }
+        let result = try await inOrder {
+            try await api.asOneJob(account: account) { try await work(api, account) }
+        }.value
+        guard api.isSignedIn, api.accountKey == account else { throw APIError.notAuthenticated }
+        return result
+    }
+
+    func clearProgress(audiobookId: Int) async throws {
+        // Playing on would bring it back.
+        if currentAudiobook?.id == audiobookId { pause() }
+        try await change { api, account in
+            try await api.clearProgress(audiobookId: audiobookId)
+            self.forgetPlace(audiobookId: audiobookId, account: account)
+        }
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: 0)
+        await startOver(audiobookId: audiobookId)
+    }
+
+    /// "Mark Finished" in the menu. Somebody listening to it right now goes on.
+    func markFinished(audiobookId: Int) async throws {
+        try await change { api, account in
+            try await api.markFinished(audiobookId: audiobookId)
+            if self.currentAudiobook?.id == audiobookId, self.isPlaying {
+                self.progressStore.serverHas(0, account: account, audiobookId: audiobookId)
+            } else {
+                self.forgetPlace(audiobookId: audiobookId, account: account)
+            }
+        }
+        if currentAudiobook?.id == audiobookId, isPlaying { return }
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: 1)
+        await startOver(audiobookId: audiobookId)
+    }
+
+    /// This device's place in a book is its beginning, from now on.
+    private func forgetPlace(audiobookId: Int, account: String) {
+        _ = newPlace(of: audiobookId)
+        progressStore.removePending(account: account, audiobookId: audiobookId)
+        progressStore.serverHas(0, account: account, audiobookId: audiobookId)
+        progressStore.saveLocal(account: account, audiobookId: audiobookId, position: 0)
+    }
+
+    private func startOver(audiobookId: Int) async {
+        guard currentAudiobook?.id == audiobookId else { return }
+        cancelStart()
+        player?.pause()
+        isPlaying = false
+        pausedAt = Date()
+        await takeOver(0, server: nil)
     }
 
     // MARK: - Not finished after all
@@ -1004,24 +1418,22 @@ class AudioPlayerService: NSObject {
     /// book was at when it was marked; everything this device remembers has to
     /// agree, or the end of the book would be sent back and finish it again.
     func markNotFinished(audiobookId: Int) async throws -> Progress {
-        guard let api else { throw APIError.notAuthenticated }
-        let account = api.accountKey
-        let place = try await api.markNotFinished(audiobookId: audiobookId)
-        if let account {
-            progressStore.removePending(account: account, audiobookId: audiobookId)
+        let place: Progress = try await change { api, account in
+            let place = try await api.markNotFinished(audiobookId: audiobookId)
+            _ = self.newPlace(of: audiobookId)
+            self.progressStore.removePending(account: account, audiobookId: audiobookId)
+            self.progressStore.serverHas(place.position, account: account, audiobookId: audiobookId)
+            self.progressStore.saveLocal(account: account, audiobookId: audiobookId, position: place.position)
+            return place
         }
 
         let isLoaded = currentAudiobook?.id == audiobookId
         // Somebody listening to it right now stays where they are.
         let position = isLoaded && isPlaying ? Int(self.position) : place.position
-        if let account {
-            progressStore.saveLocal(account: account, audiobookId: audiobookId, position: position)
-        }
+        if isLoaded, isPlaying { savePlaybackState() }
         DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: position, completed: 0)
         if isLoaded, !isPlaying {
-            self.position = TimeInterval(position)
-            await seek(to: TimeInterval(position))
-            savePlaybackState()
+            await takeOver(position, server: place)
         }
         return place
     }
@@ -1033,11 +1445,15 @@ class AudioPlayerService: NSObject {
     /// without queuing another sync, and forget this account's queued and
     /// saved progress so nothing replays into the next account.
     func prepareForLogout() async {
+        let wasListening = isPlaying
+        cancelStart()
         player?.pause()
         isPlaying = false
-        await syncProgressNow()
+        await syncProgressNow(wasListening: wasListening)
         let account = api?.accountKey
         stop(syncProgress: false)
+        // What is still on its way is not queued again.
+        newestPlace = [:]
         if let account {
             progressStore.clear(account: account)
             HomeFeedStore.shared.clear(account: account)
@@ -1251,10 +1667,7 @@ class AudioPlayerService: NSObject {
         case .began:
             wasPlayingBeforeInterruption = isPlaying
             player?.pause()
-            isPlaying = false
-            syncProgressToServer()
-            savePlaybackState()
-            updateNowPlayingInfo()
+            playbackStopped()
         case .ended:
             let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
             let options = AVAudioSession.InterruptionOptions(rawValue: optionsValue)
@@ -1264,11 +1677,7 @@ class AudioPlayerService: NSObject {
                 systemSaysShouldResume: options.contains(.shouldResume),
                 wasPlaying: wasPlaying
             ) {
-                takeAudio()
-                player?.play()
-                player?.rate = playbackSpeed
-                isPlaying = true
-                updateNowPlayingInfo()
+                start(rewinding: false)
             }
         @unknown default:
             break
@@ -1285,12 +1694,13 @@ class AudioPlayerService: NSObject {
         switch reason {
         case .oldDeviceUnavailable:
             // Device disconnected (CarPlay off, headphones unplugged, AirPlay off).
-            // Pause, and stay paused until the user says otherwise.
+            // Pause, and stay paused until the user says otherwise, also when
+            // a call that is going on ends.
+            if InterruptionPolicy.staysPaused(afterDisconnect: AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType)) {
+                wasPlayingBeforeInterruption = false
+            }
             player?.pause()
-            isPlaying = false
-            syncProgressToServer()
-            savePlaybackState()
-            updateNowPlayingInfo()
+            playbackStopped()
         case .newDeviceAvailable:
             // New device connected (CarPlay, Bluetooth, etc.)
             // Don't auto-resume, let the user press play
@@ -1308,11 +1718,12 @@ class AudioPlayerService: NSObject {
         }
     }
 
-    private func handlePlaybackEnd() {
+    /// The audio ran out. Internal for tests.
+    func handlePlaybackEnd() {
         guard let audiobook = currentAudiobook, let api = api else { return }
         isPlaying = false
+        pausedAt = Date()
         updateNowPlayingInfo()
-        savePlaybackState()
 
         let known = PlaybackCompletionPolicy.knownDuration(
             bookDuration: audiobook.duration,
@@ -1323,7 +1734,7 @@ class AudioPlayerService: NSObject {
             // unmerged multi-file book, or a truncated file. Marking it
             // finished would reset it to 0 and queue the next in the series.
             // Keep the real position instead and say what happened.
-            syncProgressToServer()
+            recordPlace()
             if isPlayingLocalFile {
                 DownloadManager.shared.invalidateDownload(
                     audiobookId: audiobook.id,
@@ -1336,12 +1747,37 @@ class AudioPlayerService: NSObject {
             return
         }
 
+        // The next play starts over, also when the server can't be told now.
+        let account = api.accountKey
+        let store = progressStore
+        _ = newPlace(of: audiobook.id)
+        if let account { store.savePendingFinish(account: account, audiobookId: audiobook.id) }
+        lastSyncPosition = 0
+        position = 0
+        destination = nil
+        placeChanges += 1
+        placeQuestion = nil
+        savePlaybackState()
+        DownloadManager.shared.updatePosition(audiobookId: audiobook.id, position: 0, completed: 1)
+        let load = loads
         Task {
+            guard load == loads else { return }
+            await move(to: 0)
+        }
+
+        // After a position that is still on its way, which would put the place
+        // back at the end. For the one who listened, whoever is signed in then.
+        guard let account else { return }
+        inOrder {
             do {
-                try await api.markFinished(audiobookId: audiobook.id)
+                try await api.asOneJob(account: account) {
+                    try await api.markFinished(audiobookId: audiobook.id)
+                }
+                store.removePending(account: account, audiobookId: audiobook.id)
+                store.serverHas(0, account: account, audiobookId: audiobook.id)
                 print("Marked audiobook \(audiobook.id) as finished")
             } catch {
-                print("Failed to mark audiobook as finished: \(error)")
+                print("Failed to mark audiobook as finished (queued for retry): \(error)")
             }
         }
     }

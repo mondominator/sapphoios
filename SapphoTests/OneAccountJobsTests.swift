@@ -164,6 +164,57 @@ final class OneAccountJobsTests: XCTestCase {
         }
     }
 
+    /// Clearing or finishing a book waits for the requests before it. Another
+    /// person's book can have the same number.
+    func testAWaitingChangeIsForThePersonWhoAskedForIt() async throws {
+        let actions: [(name: String, run: (AudioPlayerService) async throws -> Void)] = [
+            ("clear", { try await $0.clearProgress(audiobookId: 8) }),
+            ("finished", { try await $0.markFinished(audiobookId: 8) }),
+            ("not finished", { _ = try await $0.markNotFinished(audiobookId: 8) })
+        ]
+        for action in actions {
+            for change in changes {
+                let name = "\(action.name), \(change.name)"
+                signIn(1)
+                let player = AudioPlayerService()
+                player.configure(api: api)
+                store.savePending(account: mine, audiobookId: 7, position: 1200)
+                // The next person has the same book in the player.
+                serverAnswers({ _ in #"{"id":7,"title":"Tin Harbour","position":5,"completed":0}"# }, meanwhile: {
+                    change.change()
+                    player.currentAudiobook = Audiobook(id: 8, title: "Salt Road")
+                    player.position = 700
+                })
+                player.syncPendingProgress()
+                do {
+                    try await action.run(player)
+                    XCTFail("\(name): should have thrown")
+                } catch {}
+                XCTAssertEqual(tokens, ["Bearer token-1"], name)
+                XCTAssertEqual(player.position, 700, name)
+            }
+        }
+    }
+
+    func testAFinishWaitsForThePersonWhoListened() async throws {
+        for change in changes {
+            signIn(1)
+            store.clear(account: mine)
+            let player = AudioPlayerService()
+            player.configure(api: api)
+            store.savePending(account: mine, audiobookId: 7, position: 1200)
+            serverAnswers({ _ in #"{"id":7,"title":"Tin Harbour"}"# }, meanwhile: change.change)
+            player.syncPendingProgress()
+            player.currentAudiobook = Audiobook(id: 8, title: "Salt Road", duration: 100)
+            player.position = 99.5
+            player.handlePlaybackEnd()
+            for _ in 0..<100 where tokens.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+            try await Task.sleep(for: .milliseconds(300))
+            XCTAssertEqual(tokens, ["Bearer token-1"], change.name)
+            XCTAssertNotNil(store.pendingFinish(account: mine, audiobookId: 8), change.name)
+        }
+    }
+
     func testARenewedTokenChangesNothing() throws {
         let player = AudioPlayerService()
         player.configure(api: api)

@@ -12,6 +12,7 @@ final class ProgressStore {
 
     private static let localKey = "localProgressByAccount"
     private static let pendingKey = "pendingProgressByAccount"
+    private static let serverKey = "serverPlaceByAccount"
     /// The old, unscoped queue: `[bookId: position]`.
     static let legacyPendingKey = "pendingProgressSync"
 
@@ -28,8 +29,31 @@ final class ProgressStore {
 
     func saveLocal(account: String, audiobookId: Int, position: Int, at date: Date = Date()) {
         var table = localTable
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970)
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970, isCompared: true)
         localTable = table
+    }
+
+    // MARK: What the server has
+
+    /// The place the server was last known to have; 0 for none.
+    func knownServerPlace(account: String, audiobookId: Int) -> Int? {
+        serverTable[account]?[String(audiobookId)]?.position
+    }
+
+    func serverHas(_ position: Int, account: String, audiobookId: Int) {
+        var table = serverTable
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: Date().timeIntervalSince1970)
+        serverTable = table
+    }
+
+    /// Whether this device has a place that the server was not told about.
+    func isUnsent(account: String, audiobookId: Int) -> Bool {
+        let id = String(audiobookId)
+        if pendingTable[account]?[id] != nil { return true }
+        // Older versions queued what they could not send, and nothing else.
+        guard let local = localTable[account]?[id], local.isCompared == true else { return false }
+        guard let known = serverTable[account]?[id] else { return true }
+        return !PlacePolicy.isSame(local.position, known.position)
     }
 
     // MARK: Pending (offline) queue
@@ -42,9 +66,24 @@ final class ProgressStore {
         return result
     }
 
+    /// When a book was finished, if the server has not been told yet.
+    func pendingFinish(account: String, audiobookId: Int) -> Date? {
+        pendingTable[account]?[String(audiobookId)]?.finishedAt.map(Date.init(timeIntervalSince1970:))
+    }
+
+    /// The book was heard to its end. Takes the place of a waiting position.
+    func savePendingFinish(account: String, audiobookId: Int, at date: Date = Date()) {
+        var table = pendingTable
+        let time = date.timeIntervalSince1970
+        table[account, default: [:]][String(audiobookId)] = Entry(position: 0, updatedAt: time, finishedAt: time)
+        pendingTable = table
+    }
+
     func savePending(account: String, audiobookId: Int, position: Int, at date: Date = Date()) {
         var table = pendingTable
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970)
+        // Listening again does not undo a finish that still waits.
+        let finishedAt = table[account]?[String(audiobookId)]?.finishedAt
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970, finishedAt: finishedAt)
         pendingTable = table
     }
 
@@ -63,6 +102,9 @@ final class ProgressStore {
         var local = localTable
         local.removeValue(forKey: account)
         localTable = local
+        var server = serverTable
+        server.removeValue(forKey: account)
+        serverTable = server
     }
 
     /// The pre-scoping queue has no owner recorded. Attribute it to the account
@@ -83,6 +125,10 @@ final class ProgressStore {
     private struct Entry: Codable {
         let position: Int
         let updatedAt: TimeInterval
+        /// Only in the queue, and missing in what older versions saved.
+        var finishedAt: TimeInterval?
+        /// Only for local places: saved by a version that knows the server's.
+        var isCompared: Bool?
     }
 
     private typealias Table = [String: [String: Entry]]
@@ -95,6 +141,11 @@ final class ProgressStore {
     private var pendingTable: Table {
         get { read(Self.pendingKey) }
         set { write(newValue, Self.pendingKey) }
+    }
+
+    private var serverTable: Table {
+        get { read(Self.serverKey) }
+        set { write(newValue, Self.serverKey) }
     }
 
     private func read(_ key: String) -> Table {

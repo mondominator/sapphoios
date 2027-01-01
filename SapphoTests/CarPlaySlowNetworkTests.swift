@@ -763,10 +763,6 @@ final class CarPlayPlaybackStartTests: XCTestCase {
         XCTAssertTrue(StreamStartPolicy.startImmediately(isLocalFile: false))
         XCTAssertFalse(StreamStartPolicy.startImmediately(isLocalFile: true))
 
-        XCTAssertEqual(LateProgressPolicy.seekTarget(startedAt: 100, currentPosition: 110, resolvedServerPosition: 900), 900)
-        XCTAssertNil(LateProgressPolicy.seekTarget(startedAt: 100, currentPosition: 110, resolvedServerPosition: 103), "no jump for a few seconds")
-        XCTAssertNil(LateProgressPolicy.seekTarget(startedAt: 100, currentPosition: 200, resolvedServerPosition: 900), "never yank an active listener")
-
         let plain = book(3)
         XCTAssertNil(CarPlayPlaybackPlan.bookToPlay(tapped: plain, downloaded: nil).chapters)
         XCTAssertNil(CarPlayPlaybackPlan.bookToPlay(tapped: plain, downloaded: book(4, chapters: [])).chapters)

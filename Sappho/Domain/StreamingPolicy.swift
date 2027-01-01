@@ -109,6 +109,31 @@ enum StreamingPolicy {
     }
 }
 
+// MARK: - Downloaded files
+
+enum DownloadedFileType {
+    /// Every download is named `.m4b`, whatever the book is, and AVPlayer goes
+    /// by the name: an MP3 would not open. The type from the file's first bytes,
+    /// or nil for an MP4 (named right) and anything unknown.
+    static func mimeType(leadingBytes: Data) -> String? {
+        let bytes = [UInt8](leadingBytes)
+        func has(_ text: String, at offset: Int = 0) -> Bool {
+            bytes.dropFirst(offset).starts(with: text.utf8)
+        }
+        if has("ID3") { return "audio/mpeg" }
+        if has("fLaC") { return "audio/flac" }
+        if has("OggS") { return "audio/ogg" }
+        if has("caff") { return "audio/x-caf" }
+        if has("RIFF"), has("WAVE", at: 8) { return "audio/wav" }
+        if has("FORM"), has("AIF", at: 8) { return "audio/aiff" }
+        // An MPEG frame starts with 11 set bits. Layer 0 is AAC (ADTS).
+        if bytes.count > 1, bytes[0] == 0xFF, bytes[1] & 0xE0 == 0xE0 {
+            return bytes[1] & 0x06 == 0 ? "audio/aac" : "audio/mpeg"
+        }
+        return nil
+    }
+}
+
 // MARK: - Seeking
 
 enum SeekPolicy {
