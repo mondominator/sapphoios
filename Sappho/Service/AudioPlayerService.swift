@@ -120,6 +120,8 @@ class AudioPlayerService: NSObject {
     private var placesOnTheirWay: [Int: Int] = [:]
     /// See `PlacePolicy.trustedPause`. Injectable for tests.
     var trustedPause = PlacePolicy.trustedPause
+    /// How long to wait for the server's place. Injectable for tests.
+    var answerDeadline: TimeInterval = 8
     private let syncThreshold: Int = 20 // Sync every 20 seconds (matching Android)
     private var lastSavePosition: Int = 0
 
@@ -596,11 +598,11 @@ class AudioPlayerService: NSObject {
     /// Ask the server whether the listener went on with the book elsewhere,
     /// and go there. Without an answer the question stays, and is asked again
     /// with the next place that is due (`deliver`).
-    private func askServer(timeout: TimeInterval = 8) async {
+    private func askServer(timeout: TimeInterval? = nil) async {
         guard let id = currentAudiobook?.id, let api, NetworkMonitor.shared.isConnected else { return }
         let load = loads
         let changes = placeChanges
-        guard let fresh = try? await Deadline.run(seconds: timeout, { try await api.getAudiobook(id: id) }),
+        guard let fresh = try? await Deadline.run(seconds: timeout ?? answerDeadline, { try await api.getAudiobook(id: id) }),
               load == loads else { return }
 
         if currentAudiobook?.chapters?.isEmpty ?? true, let chapters = fresh.chapters, !chapters.isEmpty {
@@ -1228,9 +1230,13 @@ class AudioPlayerService: NSObject {
         let isConfirmed = currentAudiobook?.id == id && placeQuestion == nil && placeChanges == save.changes
         var book: Audiobook?
         if let question = save.question, !isConfirmed {
-            let fresh = try await api.getAudiobook(id: id)
-            let isListening = currentAudiobook?.id == id && isPlaying
-            let place = answer(to: question, position: save.position, isPaused: !isListening, server: fresh)
+            let fresh = try await Deadline.run(seconds: answerDeadline) { try await api.getAudiobook(id: id) }
+            // Where they are by now.
+            let isLoaded = currentAudiobook?.id == id
+            let place = answer(
+                to: question, position: isLoaded ? Int(self.place) : save.position,
+                isPaused: !isLoaded || !isPlaying, server: fresh
+            )
             guard place == .stay else { return (place, fresh) }
             book = fresh
         }

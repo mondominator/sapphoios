@@ -962,4 +962,27 @@ final class KeepYourPlaceTests: XCTestCase {
         try await wait("the other place") { player.position == 1200 }
         XCTAssertEqual(sent, [])
     }
+
+    func testALateAnswerDoesNotMoveSomebodyWhoListenedOn() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = longBook(9000)
+        MockURLProtocol.delay = { _ in 0.5 }
+        player.skipForward(seconds: 30)
+        try await Task.sleep(for: .milliseconds(100))
+        player.isPlaying = true
+        player.position = 3700
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(player.position, 3700)
+        XCTAssertEqual(sent, [], "nor is the place there overwritten")
+    }
+
+    func testAPlaceWaitsWhenTheServerDoesNotAnswer() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        player.answerDeadline = 0.3
+        MockURLProtocol.delay = { _ in 30 }
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+    }
 }
