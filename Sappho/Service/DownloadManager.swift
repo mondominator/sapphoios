@@ -277,7 +277,13 @@ class DownloadManager: NSObject {
         pendingMeta.merge(Self.readMetadata(at: pending)) { own, _ in own }
         saveMetadata()
         savePendingMetadata()
-        guard Self.readMetadata(at: metadataURL).count == cachedMeta.count else { return } // no space
+        guard fileManager.fileExists(atPath: downloadsDirectory.path),
+              Self.readMetadata(at: metadataURL).count == cachedMeta.count else {
+            // No space. They stay in the old folder until the next start.
+            downloadsDirectory = root
+            loadMetadata()
+            return
+        }
         for (id, file) in books {
             if localURL(for: id) != nil {
                 try? fileManager.removeItem(at: file)

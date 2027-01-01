@@ -276,6 +276,19 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(titles(launch()), ["Tin Harbour"])
     }
 
+    func testDownloadsFromBeforeAreThereWhenTheDiskIsFull() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path) // nothing can be written
+        let manager = launch()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        XCTAssertNotNil(manager.localURL(for: 7))
+        XCTAssertEqual(titles(launch()), ["Tin Harbour"])
+        signIn(2)
+        XCTAssertEqual(titles(launch()), [])
+    }
+
     func testDownloadsFromBeforeComeBackAfterAnExpiredSignIn() throws {
         try leaveAnOldDownload()
         signIn(1)
