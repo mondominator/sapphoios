@@ -17,7 +17,7 @@ final class AuditRegressionTests: XCTestCase {
 
     private let defaultsKeys = [
         "lastPlayedAudiobookId", "lastPlayedPosition", "pendingProgressSync",
-        "pendingProgressByAccount", "localProgressByAccount", "rewindOnResume"
+        "pendingProgressByAccount", "localProgressByAccount", "serverPlaceByAccount", "rewindOnResume"
     ]
 
     override func setUp() async throws {
@@ -122,7 +122,7 @@ final class AuditRegressionTests: XCTestCase {
         // A queue entry as written by the previous build.
         UserDefaults.standard.set(["42": 500], forKey: "pendingProgressSync")
         MockURLProtocol.requestHandler = { request in
-            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, "{}".data(using: .utf8)!)
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, #"{"id":42,"title":"Book"}"#.data(using: .utf8)!)
         }
 
         let player = AudioPlayerService()

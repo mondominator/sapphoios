@@ -21,6 +21,9 @@ final class NetworkMonitor {
     /// corrected by the first path update.
     private(set) var conditions: NetworkConditions = .unmetered
 
+    /// Called on the main thread when the connection is back.
+    @ObservationIgnored var onReturn: (() -> Void)?
+
     private let monitor = NWPathMonitor()
     private let queue = DispatchQueue(label: "com.sappho.networkmonitor")
 
@@ -33,8 +36,11 @@ final class NetworkMonitor {
                 isConstrained: path.isConstrained
             )
             Task { @MainActor in
-                self?.isConnected = connected
-                self?.conditions = conditions
+                guard let self else { return }
+                let isBack = connected && !self.isConnected
+                self.isConnected = connected
+                self.conditions = conditions
+                if isBack { self.onReturn?() }
             }
         }
         monitor.start(queue: queue)

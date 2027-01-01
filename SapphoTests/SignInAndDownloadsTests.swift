@@ -178,6 +178,7 @@ final class SignInAndDownloadsTests: XCTestCase {
         player.configure(api: api)
         store.savePending(account: account, audiobookId: 7, position: 1200)
         store.savePending(account: account, audiobookId: 8, position: 300)
+        serverAnswers(200, Data(#"{"id":7,"title":"Tin Harbour"}"#.utf8))
 
         await player.prepareForLogout()
 
