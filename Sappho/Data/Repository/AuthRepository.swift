@@ -2,6 +2,19 @@ import Foundation
 import Security
 import os
 
+enum AccountKey {
+    /// The same for every spelling of an address ("https://Books.example:443/").
+    /// Also for keys that older versions saved as they were typed.
+    static func normalized(_ key: String) -> String {
+        guard let end = key.lastIndex(of: "|"), var address = URLComponents(string: String(key[..<end])) else { return key }
+        address.scheme = address.scheme?.lowercased()
+        address.host = address.host?.lowercased()
+        if address.port == (address.scheme == "https" ? 443 : 80) { address.port = nil }
+        while address.path.hasSuffix("/") { address.path.removeLast() }
+        return (address.string ?? String(key[..<end])) + key[end...]
+    }
+}
+
 @Observable
 class AuthRepository {
     private let keychain = KeychainService()
@@ -35,7 +48,7 @@ class AuthRepository {
     /// that must never leak into another account, such as queued progress.
     var accountKey: String? {
         guard let serverURL, let userId = currentLoginUser?.id ?? currentUser?.id else { return nil }
-        return "\(serverURL.absoluteString)|\(userId)"
+        return AccountKey.normalized("\(serverURL.absoluteString)|\(userId)")
     }
 
     /// One sign-in as it was at one moment: values that belong together.

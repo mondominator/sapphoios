@@ -289,6 +289,50 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(titles(launch()), [])
     }
 
+    func testAnotherSpellingOfTheAddressIsTheSameAccount() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        let account = auth.accountKey!
+        let manager = launch()
+        let user = auth.currentLoginUser!
+        for address in ["HTTPS://Books.Example", "https://books.example:443", "https://books.example/"] {
+            auth.store(serverURL: URL(string: address)!, token: "t", refreshToken: nil, user: user)
+            XCTAssertEqual(auth.accountKey, account, address)
+            XCTAssertEqual(titles(manager), ["Tin Harbour"], address)
+        }
+        for address in ["http://books.example", "https://books.example:8443", "https://books.example/sappho"] {
+            auth.store(serverURL: URL(string: address)!, token: "t", refreshToken: nil, user: user)
+            XCTAssertNotEqual(auth.accountKey, account, address)
+        }
+        signIn(1)
+    }
+
+    func testPlacesSavedUnderAnotherSpellingAreFound() throws {
+        let defaults = UserDefaults(suiteName: "AccountKeyTests-\(UUID().uuidString)")!
+        let old = #"{"https://Books.example/|1":{"7":{"position":1200,"updatedAt":5}},"https://books.example|1":{"7":{"position":30,"updatedAt":1}}}"#
+        for key in ["localProgressByAccount", "pendingProgressByAccount", "serverPlaceByAccount"] {
+            defaults.set(Data(old.utf8), forKey: key)
+        }
+        let store = ProgressStore(defaults: defaults)
+        let account = "https://books.example|1"
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: 7)?.position, 1200, "the newer one")
+        XCTAssertEqual(store.pending(account: account), [7: 1200])
+        XCTAssertEqual(store.knownServerPlace(account: account, audiobookId: 7), 1200)
+    }
+
+    func testDownloadsOfOtherSignInsCanBeDeleted() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        let manager = launch()
+        XCTAssertEqual(manager.otherDownloadsSize(), 0)
+        signIn(2)
+        XCTAssertEqual(manager.otherDownloadsSize(), Int64(audio.count))
+        manager.removeOtherDownloads()
+        XCTAssertEqual(manager.otherDownloadsSize(), 0)
+        signIn(1)
+        XCTAssertEqual(titles(manager), [])
+    }
+
     func testDownloadsFromBeforeComeBackAfterAnExpiredSignIn() throws {
         try leaveAnOldDownload()
         signIn(1)

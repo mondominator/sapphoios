@@ -72,7 +72,7 @@ final class PhoneNotifications {
         self.authRepository = authRepository
         self.system = system ?? DevicePhoneNotificationSystem()
         self.defaults = defaults
-        account = defaults.string(forKey: Self.accountKey)
+        account = defaults.string(forKey: Self.accountKey).map(AccountKey.normalized)
         lastId = defaults.object(forKey: Self.lastIdKey) as? Int
     }
 

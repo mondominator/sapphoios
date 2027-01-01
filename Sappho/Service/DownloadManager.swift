@@ -454,6 +454,23 @@ class DownloadManager: NSObject {
         Self.books(in: downloadsDirectory).values.reduce(0) { $0 + Self.fileSize(at: $1) }
     }
 
+    /// Downloads of other people, or made with another address of the server.
+    private var otherFolders: [URL] {
+        let contents = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+        return contents.filter {
+            (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
+                && $0.lastPathComponent != Self.folderName(of: account)
+        }
+    }
+
+    func otherDownloadsSize() -> Int64 {
+        otherFolders.flatMap { Self.books(in: $0).values }.reduce(0) { $0 + Self.fileSize(at: $1) }
+    }
+
+    func removeOtherDownloads() {
+        otherFolders.forEach { try? FileManager.default.removeItem(at: $0) }
+    }
+
     func clearAllDownloads() {
         for file in Self.books(in: downloadsDirectory).values {
             try? FileManager.default.removeItem(at: file)

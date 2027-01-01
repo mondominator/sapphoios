@@ -18,6 +18,15 @@ final class ProgressStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        for key in [Self.localKey, Self.pendingKey, Self.serverKey] { renameAccounts(in: key) }
+    }
+
+    private func renameAccounts(in key: String) {
+        let table = read(key)
+        guard table.keys.contains(where: { AccountKey.normalized($0) != $0 }) else { return }
+        write(Table(table.map { (AccountKey.normalized($0), $1) }) { one, other in
+            one.merging(other) { $0.updatedAt > $1.updatedAt ? $0 : $1 }
+        }, key)
     }
 
     // MARK: Local positions
