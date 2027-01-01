@@ -1339,7 +1339,8 @@ class AudioPlayerService: NSObject {
                 let book = try await api.getAudiobook(id: audiobookId)
                 let server = book.progress?.position ?? 0
                 let known = self.progressStore.knownServerPlace(account: account, audiobookId: audiobookId)
-                let claim = PlaceClaim(here: position, isUnsent: true, known: known, pending: position)
+                let isUnsent = self.progressStore.isUnsent(account: account, audiobookId: audiobookId)
+                let claim = PlaceClaim(here: position, isUnsent: isUnsent, known: known, pending: position)
                 let place = PlacePolicy.place(claim, server: book.progress, knownDuration: self.knownDuration(of: book))
                 if place == position {
                     // Forward only, unless nothing has happened elsewhere.
@@ -1348,6 +1349,8 @@ class AudioPlayerService: NSObject {
                     self.progressStore.serverHas(position, account: account, audiobookId: audiobookId)
                 } else if self.currentAudiobook?.id != audiobookId {
                     self.keep(place, of: audiobookId, account: account, server: book.progress)
+                } else if !isUnsent, !self.isPlaying {
+                    await self.takeOver(place, server: book.progress)
                 }
             }
             print("Synced pending progress for audiobook \(audiobookId) at \(position)s")

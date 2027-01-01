@@ -56,7 +56,7 @@ final class ProgressStore {
     /// Whether this device has a place that the server was not told about.
     func isUnsent(account: String, audiobookId: Int) -> Bool {
         let id = String(audiobookId)
-        if pendingTable[account]?[id] != nil { return true }
+        if let waiting = pendingTable[account]?[id] { return waiting.isTail != true }
         // Older versions queued what they could not send, and nothing else.
         guard let local = localTable[account]?[id], local.isCompared == true else { return false }
         guard let known = serverTable[account]?[id] else { return true }
@@ -64,12 +64,19 @@ final class ProgressStore {
     }
 
     /// For a start after the app was killed while playing: a place the server
-    /// was not told about waits in the queue from now on.
+    /// was not told about waits in the queue from now on. That is only the last
+    /// bit of listening, so it gives way to whatever happened elsewhere since.
     func queueUnsent(account: String) {
         for (id, local) in localTable[account] ?? [:] {
             guard let id = Int(id), local.position >= PlacePolicy.firstSavedPlace, pending(account: account)[id] == nil,
                   isUnsent(account: account, audiobookId: id) else { continue }
-            savePending(account: account, audiobookId: id, position: local.position, at: Date(timeIntervalSince1970: local.updatedAt))
+            var table = pendingTable
+            table[account, default: [:]][String(id)] = Entry(
+                position: local.position, updatedAt: local.updatedAt,
+                // Without a known place there is nothing to compare with.
+                isTail: knownServerPlace(account: account, audiobookId: id) != nil
+            )
+            pendingTable = table
         }
     }
 
@@ -146,6 +153,8 @@ final class ProgressStore {
         var finishedAt: TimeInterval?
         /// Only for local places: saved by a version that knows the server's.
         var isCompared: Bool?
+        /// Only in the queue, see `queueUnsent`.
+        var isTail: Bool?
     }
 
     private typealias Table = [String: [String: Entry]]

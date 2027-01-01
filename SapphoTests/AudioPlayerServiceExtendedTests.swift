@@ -1083,4 +1083,17 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(player.position, 30)
         XCTAssertTrue(sent[0].hasPrefix("3"), sent[0])
     }
+
+    func testTheLastBitOfListeningGivesWayToAnotherDevice() async throws {
+        UserDefaults.standard.set(bookId, forKey: "lastPlayedAudiobookId")
+        store.serverHas(1000, account: account, audiobookId: bookId)
+        store.saveLocal(account: account, audiobookId: bookId, position: 1017)
+        serverBook = longBook(900)
+        await player.restoreLastPlayed()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        try await settle()
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(player.position, 900)
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 900)
+    }
 }
