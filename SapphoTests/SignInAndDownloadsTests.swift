@@ -143,6 +143,27 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertNil(auth.refreshToken)
     }
 
+    private let signedOut = Data(#"{"message":"Logged out successfully"}"#.utf8)
+
+    func testOnlyTheServersAnswerEndsASession() async throws {
+        let page = Data("<html><body>Welcome to the hotel</body></html>".utf8)
+        let refused = Data(#"{"error":"No"}"#.utf8)
+        for (status, body, isOver) in [
+            (200, page, false), (403, page, false), (401, page, false), (500, refused, false),
+            (200, signedOut, true), (401, refused, true)
+        ] {
+            let name = "\(status) \(String(decoding: body, as: UTF8.self))"
+            EndedSessionStore().save(EndedSession(serverURL: server, token: "a", refreshToken: "b"))
+            MockURLProtocol.capturedRequests = []
+            serverAnswers(status, body)
+            _ = launchPlayer()
+            try await wait(name) { !logouts.isEmpty }
+            try await Task.sleep(for: .milliseconds(200))
+            XCTAssertEqual(EndedSessionStore().all().isEmpty, isOver, name)
+            KeychainService().delete(EndedSessionStore.key)
+        }
+    }
+
     private func launchPlayer() -> AudioPlayerService {
         api = SapphoAPI(authRepository: auth, session: URLSession(configuration: Self.mocked))
         let player = AudioPlayerService()
@@ -162,7 +183,7 @@ final class SignInAndDownloadsTests: XCTestCase {
         try await wait("the second try") { logouts.count == 2 }
         try await Task.sleep(for: .milliseconds(200))
 
-        serverAnswers()
+        serverAnswers(200, signedOut)
         let next = launchPlayer()
         try await wait("the third try") { logouts.count == 3 }
         XCTAssertEqual(logouts.map(bearer), Array(repeating: "Bearer token-1", count: 3))

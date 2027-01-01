@@ -265,6 +265,10 @@ class SapphoAPI {
         return refreshed
     }
 
+    private struct LogoutAnswer: Decodable {
+        let message: String
+    }
+
     private struct RefreshRequest: Encodable {
         let refreshToken: String
     }
@@ -574,7 +578,8 @@ class SapphoAPI {
         return 200..<300 ~= status || [401, 403, 404].contains(status)
     }
 
-    /// The status of the answer, or nil without one.
+    /// The status of the server's answer. Nil without one, also when a
+    /// network's sign-in page or a proxy answers in its place.
     private func sendLogout(at serverURL: URL, token: String, refreshToken: String?) async -> Int? {
         var request = URLRequest(url: serverURL.appendingPathComponent("api/auth/logout"), timeoutInterval: 20)
         request.httpMethod = "POST"
@@ -582,7 +587,12 @@ class SapphoAPI {
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         ClientInfo.apply(to: &request)
         request.httpBody = try? JSONEncoder().encode(["refreshToken": refreshToken])
-        return ((try? await session.data(for: request))?.1 as? HTTPURLResponse)?.statusCode
+        guard let (data, response) = try? await session.data(for: request), let answer = response as? HTTPURLResponse,
+              answer.url?.host() == request.url?.host(), answer.url?.path() == request.url?.path() else { return nil }
+        let isFromServer = 200..<300 ~= answer.statusCode
+            ? (try? decoder.decode(LogoutAnswer.self, from: data)) != nil
+            : AuthFailurePolicy.isFromServer(data)
+        return isFromServer ? answer.statusCode : nil
     }
 
     // MARK: - Audiobooks
