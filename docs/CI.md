@@ -6,7 +6,7 @@ uploads to TestFlight.
 
 | Workflow | Trigger | Secrets |
 |---|---|---|
-| `.github/workflows/ci.yml` | PRs to `main`, pushes to `main` | none |
+| `.github/workflows/ci.yml` | pull requests, pushes to `main` | none |
 | `.github/workflows/testflight.yml` | tag `v*`, manual dispatch | the six below, in the `testflight` environment |
 
 ## Versioning
