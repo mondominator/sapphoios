@@ -1209,7 +1209,7 @@ class AudioPlayerService: NSObject {
             }
             let isNewest = newestPlace[id] == save.number
             let isCurrent = currentAudiobook?.id == id && placeChanges == save.changes
-            if isNewest { progressStore.removePending(account: save.account, audiobookId: id) }
+            if isNewest, answer != .wait { progressStore.removePending(account: save.account, audiobookId: id) }
             switch answer {
             case .stay:
                 // The server ignores the first seconds.
@@ -1224,10 +1224,10 @@ class AudioPlayerService: NSObject {
                     keep(place, of: id, account: save.account, server: book?.progress)
                 }
             case .wait:
-                break
+                if isNewest { progressStore.savePending(account: save.account, audiobookId: id, position: save.position) }
             }
             // The server is there again: the rest of the queue can go too.
-            if !progressStore.pending(account: save.account).isEmpty { syncPendingProgress() }
+            if progressStore.pending(account: save.account).keys.contains(where: { $0 != id }) { syncPendingProgress() }
         } catch {
             guard newestPlace[id] == save.number else { return }
             // Queue for later retry

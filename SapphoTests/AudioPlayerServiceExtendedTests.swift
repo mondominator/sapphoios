@@ -944,7 +944,7 @@ final class KeepYourPlaceTests: XCTestCase {
         bookJSON(position, secondsAgo: -60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
     }
 
-    func testGoingBackElsewhereCountsAfterListeningWithoutASignal() async throws {
+    func testListeningWithoutASignalCountsOverGoingBackElsewhere() async throws {
         try await loadPaused()
         player.trustedPause = 0
         serverBook = nil
@@ -954,13 +954,32 @@ final class KeepYourPlaceTests: XCTestCase {
         player.isPlaying = true
         player.position = 3900
         serverBook = longBook(1200)
+        player.pause()
+        try await wait("the place") { sent.last == "3900 0 false" }
+        try await settle()
+        XCTAssertEqual(player.position, 3900)
+        XCTAssertEqual(store.pending(account: account), [:])
+    }
+
+    func testAPlaceThatIsHeldBackStaysInTheQueue() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = nil
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+
+        // Further elsewhere: not overwritten while they listen here.
+        player.isPlaying = true
+        player.position = 3900
+        serverBook = longBook(9000)
         NetworkMonitor.shared.onReturn?()
         try await settle()
-        XCTAssertEqual(player.position, 3900, "not while they are listening")
-
+        XCTAssertEqual(store.pending(account: account), [bookId: 3630])
+        XCTAssertEqual(player.position, 3900)
         player.pause()
-        try await wait("the other place") { player.position == 1200 }
+        try await wait("the further place") { player.position == 9000 }
         XCTAssertEqual(sent, [])
+        XCTAssertEqual(store.pending(account: account), [:])
     }
 
     func testALateAnswerDoesNotMoveSomebodyWhoListenedOn() async throws {

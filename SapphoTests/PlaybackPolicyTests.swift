@@ -413,17 +413,20 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(claim, position: 3660, server: try server(3600, at: stamp)), .stay, "nothing happened there")
     }
 
-    func testAPlaceFurtherBackElsewhereIsNotOverwritten() throws {
-        let claim = PlaceClaim(here: 5000, known: 5000)
-        for elsewhere in [try server(2000, at: stamp), nil] {
-            XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, server: elsewhere), .wait)
-            XCTAssertEqual(
-                answer(claim, startedAt: 5000, position: 5300, isPaused: true, server: elsewhere), .move(elsewhere?.position ?? 0)
-            )
+    func testWhoHasListenedIsNeverMovedBack() throws {
+        let claim = PlaceClaim(here: 1000, known: 1000)
+        for isPaused in [false, true] {
+            for elsewhere in [try server(985, at: stamp), try server(0, completed: 1, at: stamp), nil] {
+                XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, isPaused: isPaused, server: elsewhere), .stay)
+            }
         }
-        let passed = try server(5100, at: stamp)
-        XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, server: passed), .stay)
-        XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, isPaused: true, server: passed), .stay)
+        let further = try server(5000, at: stamp)
+        XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, server: further), .wait)
+        XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, isPaused: true, server: further), .move(5000))
+        XCTAssertEqual(
+            answer(claim, startedAt: 1000, position: 1005, isPaused: true, server: try server(985, at: stamp)), .move(985),
+            "has only just started"
+        )
     }
 
     func testOnlyListeningEndsAChapter() {

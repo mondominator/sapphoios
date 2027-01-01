@@ -118,7 +118,8 @@ Sappho/
 - Play from a list, and play or a skip after more than 30 s paused, raise a
   `placeQuestion`. It is asked at once, with every sync until there is an answer, and
   when the network returns; while it is open nothing is sent without asking first.
-  Somebody who has listened for more than a moment is not moved before they pause.
+  Somebody who has listened for more than a moment is never moved back, and forward not
+  before they pause.
 - `seek(to:)` is a place somebody picked and always counts; the player's own moves use
   `move(to:)`. A paused player sends nothing unless it is moved.
 - Requests about places go out one by one (`inOrder`); only the newest per book is sent

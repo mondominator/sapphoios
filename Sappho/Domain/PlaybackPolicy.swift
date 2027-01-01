@@ -197,8 +197,8 @@ enum PlaceAnswer: Equatable {
     case stay
     /// The listener went on with the book elsewhere.
     case move(Int)
-    /// So they did, but they are listening here by now: the place there stays
-    /// until it has been passed, or they pause.
+    /// So they did, and further, but they are listening here by now: the place
+    /// there stays until it has been passed, or they pause.
     case wait
 }
 
@@ -235,13 +235,12 @@ enum PlacePolicy {
     }
 
     /// What to do when the server has answered. `startedAt` is where the
-    /// listener set off, `position` where they are now. Somebody who has
-    /// listened for a while is not moved before they pause.
+    /// listener set off, `position` where they are now. After more than a moment
+    /// theirs is the latest listening: they are never moved back, and forward
+    /// not before they pause.
     static func answer(
         _ claim: PlaceClaim, startedAt: Int?, position: Int, isPaused: Bool, server: Progress?, knownDuration: TimeInterval?
     ) -> PlaceAnswer {
-        let mayMove = isPaused || startedAt.map { TimeInterval(abs(position - $0)) <= moment } ?? false
-        if !mayMove, claim.ours.contains(where: { isSame($0, server?.position ?? 0) }) { return .stay }
         let target = ReplayPolicy.startPosition(
             place(claim, server: server, knownDuration: knownDuration),
             completed: server?.isCompleted == true,
@@ -249,9 +248,9 @@ enum PlacePolicy {
         )
         if let startedAt, isSame(target, startedAt) { return .stay }
         if let here = claim.here, isSame(target, here) { return .stay }
-        // That place was ahead, and has been passed.
-        if target > startedAt ?? claim.here ?? 0, target <= position { return .stay }
-        return mayMove ? .move(target) : .wait
+        let hasListened = startedAt.map { TimeInterval(abs(position - $0)) > moment } ?? true
+        if hasListened, target <= position { return .stay }
+        return hasListened && !isPaused ? .wait : .move(target)
     }
 }
 
