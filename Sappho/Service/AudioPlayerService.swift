@@ -883,7 +883,7 @@ class AudioPlayerService: NSObject {
         if destination == time { destination = nil }
         position = time
         updateNowPlayingInfo()
-        updateCurrentChapter()
+        updateCurrentChapter(afterSeek: true)
         return true
     }
 
@@ -1111,13 +1111,13 @@ class AudioPlayerService: NSObject {
         currentChapter.map { (currentAudiobook?.chapters ?? []).title(of: $0) }
     }
 
-    private func updateCurrentChapter() {
+    private func updateCurrentChapter(afterSeek: Bool = false) {
         guard let chapters = currentAudiobook?.chapters else { return }
         let previousChapter = currentChapter
         currentChapter = ChapterPolicy.chapter(at: position, in: chapters)
         // End-of-chapter sleep: pause when the chapter was heard to its end.
         // Going to another one is not that.
-        if sleepAtEndOfChapter, isPlaying, seeksInFlight == 0,
+        if sleepAtEndOfChapter, isPlaying, !afterSeek,
            ChapterPolicy.hasEnded(previousChapter, now: currentChapter) {
             pause()
             cancelSleepTimer()
