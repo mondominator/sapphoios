@@ -141,7 +141,8 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 - Rejects non-200/206 responses, error bodies, truncated and too-short files
   (`DownloadValidator`); audits existing files on launch
 - Re-downloads when the server's `file_size` changes (replaced or merged file)
-- Stores files in Application Support
+- Stores files in Application Support, all named `.m4b`; the player gets the real
+  type from the first bytes (`DownloadedFileType`)
 - Player checks for local files first
 
 **HomeFeedStore** (`Domain/HomeFeed.swift`) - Home feed shared by the phone and CarPlay:

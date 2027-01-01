@@ -205,7 +205,8 @@ class AudioPlayerService: NSObject {
         // refreshed token.
         let asset: AVURLAsset
         if isPlayingLocalFile {
-            asset = AVURLAsset(url: streamURL)
+            let type = DownloadedFileType.mimeType(leadingBytes: DownloadManager.leadingBytes(of: streamURL))
+            asset = AVURLAsset(url: streamURL, options: type.map { [AVURLAssetOverrideMIMETypeKey: $0] })
         } else {
             let headers = api?.authHeaders ?? [:]
             asset = AVURLAsset(url: streamURL, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
