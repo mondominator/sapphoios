@@ -1357,43 +1357,50 @@ class AudioPlayerService: NSObject {
 
     // MARK: - Starting over
 
+    /// A change to a book that somebody asked for, sent when the requests
+    /// before it are done. Somebody else may be signed in by then: it is sent
+    /// for the one who asked or not at all, and throws if they are gone.
+    private func change<T: Sendable>(_ work: @escaping @MainActor (SapphoAPI, String) async throws -> T) async throws -> T {
+        guard let api, let account = api.accountKey else { throw APIError.notAuthenticated }
+        let result = try await inOrder {
+            try await api.asOneJob(account: account) { try await work(api, account) }
+        }.value
+        guard api.isSignedIn, api.accountKey == account else { throw APIError.notAuthenticated }
+        return result
+    }
+
     func clearProgress(audiobookId: Int) async throws {
-        guard let api else { throw APIError.notAuthenticated }
-        let account = api.accountKey
         // Playing on would bring it back.
         if currentAudiobook?.id == audiobookId { pause() }
-        try await inOrder {
+        try await change { api, account in
             try await api.clearProgress(audiobookId: audiobookId)
-            self.forgetPlace(audiobookId: audiobookId, account: account, completed: 0)
-        }.value
+            self.forgetPlace(audiobookId: audiobookId, account: account)
+        }
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: 0)
         await startOver(audiobookId: audiobookId)
     }
 
     /// "Mark Finished" in the menu. Somebody listening to it right now goes on.
     func markFinished(audiobookId: Int) async throws {
-        guard let api else { throw APIError.notAuthenticated }
-        let account = api.accountKey
-        try await inOrder {
+        try await change { api, account in
             try await api.markFinished(audiobookId: audiobookId)
             if self.currentAudiobook?.id == audiobookId, self.isPlaying {
-                if let account { self.progressStore.serverHas(0, account: account, audiobookId: audiobookId) }
+                self.progressStore.serverHas(0, account: account, audiobookId: audiobookId)
             } else {
-                self.forgetPlace(audiobookId: audiobookId, account: account, completed: 1)
+                self.forgetPlace(audiobookId: audiobookId, account: account)
             }
-        }.value
+        }
         if currentAudiobook?.id == audiobookId, isPlaying { return }
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: 1)
         await startOver(audiobookId: audiobookId)
     }
 
     /// This device's place in a book is its beginning, from now on.
-    private func forgetPlace(audiobookId: Int, account: String?, completed: Int) {
+    private func forgetPlace(audiobookId: Int, account: String) {
         _ = newPlace(of: audiobookId)
-        if let account {
-            progressStore.removePending(account: account, audiobookId: audiobookId)
-            progressStore.serverHas(0, account: account, audiobookId: audiobookId)
-            progressStore.saveLocal(account: account, audiobookId: audiobookId, position: 0)
-        }
-        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: completed)
+        progressStore.removePending(account: account, audiobookId: audiobookId)
+        progressStore.serverHas(0, account: account, audiobookId: audiobookId)
+        progressStore.saveLocal(account: account, audiobookId: audiobookId, position: 0)
     }
 
     private func startOver(audiobookId: Int) async {
@@ -1411,21 +1418,19 @@ class AudioPlayerService: NSObject {
     /// book was at when it was marked; everything this device remembers has to
     /// agree, or the end of the book would be sent back and finish it again.
     func markNotFinished(audiobookId: Int) async throws -> Progress {
-        guard let api else { throw APIError.notAuthenticated }
-        let account = api.accountKey
-        let place = try await inOrder { try await api.markNotFinished(audiobookId: audiobookId) }.value
-        _ = newPlace(of: audiobookId)
-        if let account {
-            progressStore.removePending(account: account, audiobookId: audiobookId)
-            progressStore.serverHas(place.position, account: account, audiobookId: audiobookId)
+        let place: Progress = try await change { api, account in
+            let place = try await api.markNotFinished(audiobookId: audiobookId)
+            _ = self.newPlace(of: audiobookId)
+            self.progressStore.removePending(account: account, audiobookId: audiobookId)
+            self.progressStore.serverHas(place.position, account: account, audiobookId: audiobookId)
+            self.progressStore.saveLocal(account: account, audiobookId: audiobookId, position: place.position)
+            return place
         }
 
         let isLoaded = currentAudiobook?.id == audiobookId
         // Somebody listening to it right now stays where they are.
         let position = isLoaded && isPlaying ? Int(self.position) : place.position
-        if let account {
-            progressStore.saveLocal(account: account, audiobookId: audiobookId, position: position)
-        }
+        if isLoaded, isPlaying { savePlaybackState() }
         DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: position, completed: 0)
         if isLoaded, !isPlaying {
             await takeOver(position, server: place)
@@ -1761,16 +1766,15 @@ class AudioPlayerService: NSObject {
         }
 
         // After a position that is still on its way, which would put the place
-        // back at the end.
+        // back at the end. For the one who listened, whoever is signed in then.
+        guard let account else { return }
         inOrder {
             do {
                 try await api.asOneJob(account: account) {
                     try await api.markFinished(audiobookId: audiobook.id)
                 }
-                if let account {
-                    store.removePending(account: account, audiobookId: audiobook.id)
-                    store.serverHas(0, account: account, audiobookId: audiobook.id)
-                }
+                store.removePending(account: account, audiobookId: audiobook.id)
+                store.serverHas(0, account: account, audiobookId: audiobook.id)
                 print("Marked audiobook \(audiobook.id) as finished")
             } catch {
                 print("Failed to mark audiobook as finished (queued for retry): \(error)")
