@@ -240,11 +240,12 @@ class DownloadManager: NSObject {
         self.account = account
         downloadsDirectory = root
         let folder = Self.folderName(of: account)
+        if account != nil, ownerOfOldDownloads == nil { ownerOfOldDownloads = folder }
+        // Also when there was no space for it before.
+        if let owner = ownerOfOldDownloads, !FileManager.default.fileExists(atPath: ownerURL.path) {
+            try? Data(owner.utf8).write(to: ownerURL, options: .atomic)
+        }
         if account != nil {
-            if ownerOfOldDownloads == nil {
-                ownerOfOldDownloads = folder
-                try? Data(folder.utf8).write(to: ownerURL, options: .atomic)
-            }
             downloadsDirectory = root.appendingPathComponent(folder, isDirectory: true)
             try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         }

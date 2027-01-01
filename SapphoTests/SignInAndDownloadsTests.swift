@@ -360,6 +360,20 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(titles(launch()), [])
     }
 
+    func testTheOwnerOfOldDownloadsIsWrittenOnceThereIsSpace() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: root.path) // nothing can be written
+        let manager = launch()
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.path)
+        api.signOut()
+        signIn(2)
+        XCTAssertEqual(titles(manager), [])
+        XCTAssertEqual(titles(launch()), [], "nor at a later start")
+        signIn(1)
+        XCTAssertEqual(titles(launch()), ["Tin Harbour"])
+    }
+
     func testAnotherSpellingOfTheAddressIsTheSameAccount() throws {
         try leaveAnOldDownload()
         signIn(1)
