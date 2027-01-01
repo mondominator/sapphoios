@@ -18,6 +18,15 @@ final class ProgressStore {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        for key in [Self.localKey, Self.pendingKey, Self.serverKey] { renameAccounts(in: key) }
+    }
+
+    private func renameAccounts(in key: String) {
+        let table = read(key)
+        guard table.keys.contains(where: { AccountKey.normalized($0) != $0 }) else { return }
+        write(Table(table.map { (AccountKey.normalized($0), $1) }) { one, other in
+            one.merging(other) { $0.updatedAt > $1.updatedAt ? $0 : $1 }
+        }, key)
     }
 
     // MARK: Local positions
@@ -41,19 +50,43 @@ final class ProgressStore {
     }
 
     func serverHas(_ position: Int, account: String, audiobookId: Int) {
+        setServerPlace(position, account: account, audiobookId: audiobookId)
+    }
+
+    /// nil: not known.
+    func setServerPlace(_ position: Int?, account: String, audiobookId: Int) {
         var table = serverTable
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: Date().timeIntervalSince1970)
+        table[account, default: [:]][String(audiobookId)] = position.map {
+            Entry(position: $0, updatedAt: Date().timeIntervalSince1970)
+        }
         serverTable = table
     }
 
     /// Whether this device has a place that the server was not told about.
     func isUnsent(account: String, audiobookId: Int) -> Bool {
         let id = String(audiobookId)
-        if pendingTable[account]?[id] != nil { return true }
+        if let waiting = pendingTable[account]?[id] { return waiting.isTail != true }
         // Older versions queued what they could not send, and nothing else.
         guard let local = localTable[account]?[id], local.isCompared == true else { return false }
         guard let known = serverTable[account]?[id] else { return true }
         return !PlacePolicy.isSame(local.position, known.position)
+    }
+
+    /// For a start after the app was killed while playing: a place the server
+    /// was not told about waits in the queue from now on. That is only the last
+    /// bit of listening, so it gives way to whatever happened elsewhere since.
+    func queueUnsent(account: String) {
+        for (id, local) in localTable[account] ?? [:] {
+            guard let id = Int(id), local.position >= PlacePolicy.firstSavedPlace, pending(account: account)[id] == nil,
+                  isUnsent(account: account, audiobookId: id) else { continue }
+            var table = pendingTable
+            table[account, default: [:]][String(id)] = Entry(
+                position: local.position, updatedAt: local.updatedAt,
+                // Without a known place there is nothing to compare with.
+                isTail: knownServerPlace(account: account, audiobookId: id) != nil
+            )
+            pendingTable = table
+        }
     }
 
     // MARK: Pending (offline) queue
@@ -129,6 +162,8 @@ final class ProgressStore {
         var finishedAt: TimeInterval?
         /// Only for local places: saved by a version that knows the server's.
         var isCompared: Bool?
+        /// Only in the queue, see `queueUnsent`.
+        var isTail: Bool?
     }
 
     private typealias Table = [String: [String: Entry]]

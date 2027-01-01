@@ -424,6 +424,7 @@ final class KeepYourPlaceTests: XCTestCase {
     private var api: SapphoAPI!
     private var player: AudioPlayerService!
     private var account = ""
+    private static var lastUser = 0
     private var file: URL!
     /// The book as the server answers it; nil is no connection.
     private var serverBook: String?
@@ -434,7 +435,10 @@ final class KeepYourPlaceTests: XCTestCase {
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         authRepo = AuthRepository()
         authRepo.clear()
-        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":1,"username":"u","is_admin":0}"#.utf8))
+        // Somebody else each time: a request still on its way when a test ends
+        // must not put a place in the next one's queue.
+        Self.lastUser += 1
+        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":\#(Self.lastUser),"username":"u","is_admin":0}"#.utf8))
         authRepo.store(serverURL: URL(string: "http://127.0.0.1:9")!, token: "t", refreshToken: nil, user: user)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
@@ -687,6 +691,20 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(sent, ["0 1 false"])
     }
 
+    func testMarkedFinishedOfflineIsRecordedLater() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.markFinished(audiobookId: bookId)
+        XCTAssertEqual(player.position, 0)
+        XCTAssertNotNil(store.pendingFinish(account: account, audiobookId: bookId))
+
+        sent = []
+        serverBook = bookJSON(3600, secondsAgo: 600)
+        player.syncPendingProgress()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        XCTAssertEqual(sent, ["0 1 false"])
+    }
+
     func testAFinishFromBeforeDoesNotUndoListeningElsewhere() async throws {
         store.savePendingFinish(account: account, audiobookId: bookId, at: Date().addingTimeInterval(-3600))
         serverBook = bookJSON(1200, secondsAgo: 60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
@@ -923,5 +941,213 @@ final class KeepYourPlaceTests: XCTestCase {
         player.pause()
         endCall()
         XCTAssertFalse(player.isPlaying)
+    }
+
+    /// At an hour in a ten hour book, and the server has `position`.
+    private func longBook(_ position: Int) -> String {
+        bookJSON(position, secondsAgo: -60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
+    }
+
+    func testListeningWithoutASignalCountsOverGoingBackElsewhere() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = nil
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+
+        player.isPlaying = true
+        player.position = 3900
+        serverBook = longBook(1200)
+        player.pause()
+        try await wait("the place") { sent.last == "3900 0 false" }
+        try await settle()
+        XCTAssertEqual(player.position, 3900)
+        XCTAssertEqual(store.pending(account: account), [:])
+    }
+
+    func testAPlaceThatIsHeldBackStaysInTheQueue() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = nil
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+
+        // Further elsewhere: not overwritten while they listen here.
+        player.isPlaying = true
+        player.position = 3900
+        serverBook = longBook(9000)
+        NetworkMonitor.shared.onReturn?()
+        try await settle()
+        XCTAssertEqual(store.pending(account: account), [bookId: 3630])
+        XCTAssertEqual(player.position, 3900)
+        player.pause()
+        try await wait("the further place") { player.position == 9000 }
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(store.pending(account: account), [:])
+    }
+
+    func testALateAnswerDoesNotMoveSomebodyWhoListenedOn() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = longBook(9000)
+        MockURLProtocol.delay = { _ in 0.5 }
+        player.skipForward(seconds: 30)
+        try await Task.sleep(for: .milliseconds(100))
+        player.isPlaying = true
+        player.position = 3700
+        try await Task.sleep(for: .seconds(1))
+        XCTAssertEqual(player.position, 3700)
+        XCTAssertEqual(sent, [], "nor is the place there overwritten")
+        XCTAssertEqual(store.pending(account: account), [bookId: 3630], "and the one here waits")
+    }
+
+    func testAPlaceWaitsWhenTheServerDoesNotAnswer() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        player.answerDeadline = 0.3
+        MockURLProtocol.delay = { _ in 30 }
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+    }
+
+    func testAPlaceFromBeforeTheAppWasKilledIsSentAtTheStart() async throws {
+        store.serverHas(20, account: account, audiobookId: bookId)
+        store.saveLocal(account: account, audiobookId: bookId, position: 30)
+        store.serverHas(50, account: account, audiobookId: 7)
+        store.saveLocal(account: account, audiobookId: 7, position: 50)
+        serverBook = bookJSON(20, secondsAgo: 600)
+        await player.restoreLastPlayed()
+        try await wait("the place") { !sent.isEmpty }
+        try await settle()
+        XCTAssertEqual(sent, ["30 0 false"])
+        XCTAssertFalse(store.isUnsent(account: account, audiobookId: bookId))
+        XCTAssertNil(MockURLProtocol.capturedRequests.first { $0.url!.path.hasSuffix("audiobooks/7") }, "the server has that one")
+    }
+
+    private final class SlowSeeks: AVPlayer {
+        override func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping (Bool) -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { completionHandler(true) }
+        }
+    }
+
+    func testAnAnswerDuringASkipLooksAtWhereItGoes() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        player.player = SlowSeeks()
+        serverBook = longBook(9000)
+        player.skipForward(seconds: 30)
+        player.isPlaying = true
+        try await Task.sleep(for: .milliseconds(50))
+        NetworkMonitor.shared.onReturn?()
+        try await wait("the other place") { player.position == 9000 }
+    }
+
+    func testARefusedPlaceIsNotTriedWithEverySave() async throws {
+        try await loadPaused()
+        store.savePending(account: account, audiobookId: 7, position: 1200)
+        let answers = MockURLProtocol.requestHandler!
+        MockURLProtocol.requestHandler = { request in
+            guard request.url!.path.hasSuffix("audiobooks/7") else { return try answers(request) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        for place in [3700.0, 3800, 3900] {
+            await player.seek(to: place)
+            try await settle()
+        }
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(MockURLProtocol.capturedRequests.filter { $0.url!.path.hasSuffix("audiobooks/7") }.count, 1)
+        XCTAssertEqual(store.pending(account: account), [7: 1200], "it is kept")
+    }
+
+    func testClearingDoesNotWaitLongForAPlaceOnItsWay() async throws {
+        try await loadPaused()
+        player.sendDeadline = 0.5
+        MockURLProtocol.delay = { $0.httpMethod == "POST" ? 6 : 0 }
+        await player.seek(to: 3700)
+        try await settle()
+        let start = Date()
+        try await player.clearProgress(audiobookId: bookId)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(store.pending(account: account), [:])
+        XCTAssertNil(try book(serverBook!).progress)
+    }
+
+    func testASkipInANewBookBeforeTheFirstAnswerIsKept() async throws {
+        serverBook = nil
+        await player.play(audiobook: try book(clearedBook))
+        player.skipForward(seconds: 30)
+        try await wait("the skip") { player.position >= 30 }
+        player.pause()
+        try await wait("the queue") { store.pending(account: account)[bookId] != nil }
+        sent = []
+
+        serverBook = clearedBook
+        NetworkMonitor.shared.onReturn?()
+        try await wait("the place") { !sent.isEmpty }
+        try await settle()
+        XCTAssertGreaterThanOrEqual(player.position, 30)
+        XCTAssertEqual(sent.first?.hasPrefix("3"), true, "\(sent)")
+    }
+
+    /// The restore and the queue both ask for the book: either may hear first.
+    /// The question with the number `late` is answered last.
+    private func relaunch(late: Int) {
+        player.stop(syncProgress: false)
+        player = AudioPlayerService()
+        player.configure(api: api)
+        UserDefaults.standard.set(bookId, forKey: "lastPlayedAudiobookId")
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        MockURLProtocol.delay = { [bookId] request in
+            guard request.url!.path.hasSuffix("audiobooks/\(bookId)") else { return 0 }
+            let number = asked.withLock { $0 += 1; return $0 }
+            return number == late ? 0.5 : 0
+        }
+    }
+
+    func testTheLastBitOfListeningGivesWayToAnotherDevice() async throws {
+        for late in 1...2 {
+            relaunch(late: late)
+            store.serverHas(1000, account: account, audiobookId: bookId)
+            store.saveLocal(account: account, audiobookId: bookId, position: 1017)
+            serverBook = longBook(900)
+            await player.restoreLastPlayed()
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(store.pending(account: account), [:])
+            XCTAssertEqual(sent, [])
+            XCTAssertEqual(player.position, 900)
+            XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 900)
+        }
+    }
+
+    func testAWaitingFinishSurvivesTheRestore() async throws {
+        for late in 1...2 {
+            relaunch(late: late)
+            sent = []
+            // The place at the end got there, but its answer did not arrive.
+            store.serverHas(3600, account: account, audiobookId: bookId)
+            store.saveLocal(account: account, audiobookId: bookId, position: 0)
+            store.savePendingFinish(account: account, audiobookId: bookId)
+            serverBook = longBook(35_999)
+            await player.restoreLastPlayed()
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(sent, ["0 1 false"])
+            XCTAssertEqual(player.position, 0)
+            XCTAssertEqual(store.pending(account: account), [:])
+        }
+    }
+
+    func testAPlacePickedWhileTheQueueAsksIsKept() async throws {
+        try await loadPaused()
+        store.saveLocal(account: account, audiobookId: bookId, position: 3617)
+        store.queueUnsent(account: account)
+        serverBook = longBook(900)
+        MockURLProtocol.delay = { $0.httpMethod == "GET" ? 0.5 : 0 }
+        player.syncPendingProgress()
+        try await Task.sleep(for: .milliseconds(100))
+        await player.seek(to: 5000)
+        try await wait("the place") { !sent.isEmpty }
+        try await settle()
+        XCTAssertEqual(sent, ["5000 0 false"])
+        XCTAssertEqual(player.position, 5000)
     }
 }

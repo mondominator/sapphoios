@@ -11,12 +11,6 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         // Audio session is configured by AudioPlayerService.setupAudioSession()
         // which sets .playback category with .longFormAudio policy.
 
-        // Siri ("play <book> on Sappho", on the phone or in the car) needs the
-        // user's permission once; asked on the phone, since CarPlay can't.
-        if INPreferences.siriAuthorizationStatus() == .notDetermined {
-            INPreferences.requestSiriAuthorization { _ in }
-        }
-
         // Both must be in place before the app has finished launching: iOS may
         // have started it for a check, or for a tap on a notification.
         UNUserNotificationCenter.current().delegate = self

@@ -8,6 +8,8 @@ final class ImageCache: @unchecked Sendable {
 
     private let memory = NSCache<NSString, UIImage>()
     private let diskURL: URL
+    /// Writes and removals in the order they were asked for.
+    private let disk = DispatchQueue(label: "CoverImages", qos: .utility)
 
     private init() {
         memory.countLimit = 200
@@ -38,7 +40,7 @@ final class ImageCache: @unchecked Sendable {
         memory.setObject(image, forKey: key as NSString, cost: cost)
         // Write to disk in background
         let file = diskURL.appendingPathComponent(diskKey(for: key))
-        DispatchQueue.global(qos: .utility).async {
+        disk.async {
             if let data = image.jpegData(compressionQuality: 0.85) {
                 try? data.write(to: file, options: .atomic)
             }
@@ -48,7 +50,15 @@ final class ImageCache: @unchecked Sendable {
     func removeImage(for key: String) {
         memory.removeObject(forKey: key as NSString)
         let file = diskURL.appendingPathComponent(diskKey(for: key))
-        try? FileManager.default.removeItem(at: file)
+        disk.sync { try? FileManager.default.removeItem(at: file) }
+    }
+
+    func removeAll() {
+        memory.removeAllObjects()
+        disk.sync {
+            try? FileManager.default.removeItem(at: diskURL)
+            try? FileManager.default.createDirectory(at: diskURL, withIntermediateDirectories: true)
+        }
     }
 
     private func diskKey(for key: String) -> String {

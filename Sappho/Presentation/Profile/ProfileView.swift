@@ -101,7 +101,7 @@ struct ProfileView: View {
                         // and this account's queue is dropped before the next
                         // login can replay it.
                         await audioPlayer.prepareForLogout()
-                        authRepository.clear()
+                        api?.signOut()
                     }
                 }
             } message: {
@@ -810,6 +810,7 @@ struct ProfileView: View {
 
 // MARK: - Settings View
 struct SettingsView: View {
+    @Environment(AudioPlayerService.self) private var audioPlayer
     @AppStorage("skipForwardSeconds") private var skipForwardSeconds = 30
     @AppStorage("skipBackwardSeconds") private var skipBackwardSeconds = 15
     @AppStorage("rewindOnResume") private var rewindOnResume = 0
@@ -856,6 +857,8 @@ struct SettingsView: View {
 
             PhoneNotificationsSection()
         }
+        .onChange(of: skipForwardSeconds) { audioPlayer.updateSkipIntervals() }
+        .onChange(of: skipBackwardSeconds) { audioPlayer.updateSkipIntervals() }
         .scrollContentBackground(.hidden)
         .background(Color.sapphoBackground)
         .contentMargins(.bottom, 100)
@@ -869,6 +872,8 @@ struct SettingsView: View {
 struct DownloadsView: View {
     @State private var downloadedBooks: [Audiobook] = []
     @State private var showClearConfirmation = false
+    @State private var otherSize: Int64 = 0
+    @State private var showOtherConfirmation = false
 
     private var downloadManager: DownloadManager { DownloadManager.shared }
 
@@ -881,6 +886,7 @@ struct DownloadsView: View {
                         title: "No Downloads",
                         message: "Downloaded audiobooks will appear here for offline listening."
                     )
+                    otherDownloads
                 }
             } else {
                 ScrollView {
@@ -925,6 +931,8 @@ struct DownloadsView: View {
                             }
                         }
                         .padding(.horizontal, 16)
+
+                        otherDownloads
                     }
                     .padding(.vertical, 16)
                     .padding(.bottom, 100)
@@ -946,8 +954,49 @@ struct DownloadsView: View {
         } message: {
             Text("Remove all books from downloads? This will only delete the local files — your listening progress on the server will not be affected.")
         }
+        .alert("Delete Other Downloads", isPresented: $showOtherConfirmation) {
+            Button("Cancel", role: .cancel) { }
+            Button("Delete", role: .destructive) {
+                downloadManager.removeOtherDownloads()
+                loadDownloads()
+                VoiceOver.announce("Other downloads deleted")
+            }
+        } message: {
+            Text("Delete the books that were downloaded with another sign-in on this phone? Whoever downloaded them has to download them again.")
+        }
         .onAppear {
             loadDownloads()
+        }
+    }
+
+    @ViewBuilder
+    private var otherDownloads: some View {
+        if otherSize > 0 {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Downloads from other sign-ins")
+                        .font(.sapphoSubheadline)
+                        .foregroundColor(.sapphoTextHigh)
+                    Text(formatSize(otherSize))
+                        .font(.sapphoCaption)
+                        .foregroundColor(.sapphoTextMuted)
+                }
+                .accessibilityElement(children: .combine)
+
+                Spacer()
+
+                Button {
+                    showOtherConfirmation = true
+                } label: {
+                    Text("Delete")
+                        .font(.sapphoCaption)
+                        .growTapArea(12, 14)
+                }
+                .trimTapArea(12, 14)
+                .accessibilityLabel("Delete downloads from other sign-ins")
+                .foregroundColor(.sapphoError)
+            }
+            .padding(.horizontal, 16)
         }
     }
 
@@ -959,6 +1008,7 @@ struct DownloadsView: View {
 
     private func loadDownloads() {
         downloadedBooks = downloadManager.downloadedAudiobooks()
+        otherSize = downloadManager.otherDownloadsSize()
     }
 
     private func formatSize(_ bytes: Int64) -> String {

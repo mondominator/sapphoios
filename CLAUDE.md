@@ -118,7 +118,8 @@ Sappho/
 - Play from a list, and play or a skip after more than 30 s paused, raise a
   `placeQuestion`. It is asked at once, with every sync until there is an answer, and
   when the network returns; while it is open nothing is sent without asking first.
-  Somebody who has listened for more than a moment is never moved.
+  Somebody who has listened for more than a moment is never moved back, and forward not
+  before they pause.
 - `seek(to:)` is a place somebody picked and always counts; the player's own moves use
   `move(to:)`. A paused player sends nothing unless it is moved.
 - Requests about places go out one by one (`inOrder`); only the newest per book is sent
@@ -152,6 +153,9 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 - Rejects non-200/206 responses, error bodies, truncated and too-short files
   (`DownloadValidator`); audits existing files on launch
 - Re-downloads when the server's `file_size` changes (replaced or merged file)
+- Each account has its own folder (`showDownloads(of:)`, hash of the account key) and
+  sees no other; sign-out keeps the files. Files of versions before that lie next to the
+  folders; the file `owner` names whose they are (the first account known). A running download ends with its sign-in
 - Stores files in Application Support, all named `.m4b`; the player gets the real
   type from the first bytes (`DownloadedFileType`)
 - Player checks for local files first
@@ -173,6 +177,14 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
   `VoiceSearch` (unit tested) over a server search plus the downloads
 - CarPlay taps start playback immediately (`CarPlayPlaybackStarter`); the
   server copy of the book is fetched afterwards (`refreshAfterImmediateStart`)
+
+**Two-step sign-in:** `login` throws `LoginCodeRequired` with a token that is good for
+5 minutes; `LoginView` then shows the code form and calls `verifyLoginCode` (app code or
+backup code). 400 = wrong code, stay there; 403 = too late, back to the password.
+**Sign-out:** `prepareForLogout()` (5 s at most), then `SapphoAPI.signOut()`: clears this
+device at once and tells the server afterwards (an expired token is renewed once for that).
+Without an answer the ended session waits in the Keychain (`EndedSessionStore`) for the
+next start or connection. Covers are removed whenever the account changes.
 
 **Auth semantics:** a 401 is answered with one token refresh, shared by all requests.
 Only the server's own refusal of that refresh (401/403 with a JSON `error`,
@@ -227,7 +239,7 @@ class AuthRepository {
 
 All endpoints from the Sappho server, matching Android implementation:
 
-**Auth:** login, register
+**Auth:** login, verify-mfa, refresh, logout, register
 **Library:** audiobooks, recent, in-progress, finished, up-next
 **Progress:** GET/POST/DELETE progress, chapters
 **Collections:** CRUD, add/remove items

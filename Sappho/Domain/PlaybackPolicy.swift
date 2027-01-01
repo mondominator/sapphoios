@@ -197,8 +197,8 @@ enum PlaceAnswer: Equatable {
     case stay
     /// The listener went on with the book elsewhere.
     case move(Int)
-    /// So they did, but they are listening here by now: the place there stays
-    /// until it has been passed.
+    /// So they did, and further, but they are listening here by now: the place
+    /// there stays until it has been passed, or they pause.
     case wait
 }
 
@@ -210,6 +210,8 @@ enum PlacePolicy {
     static let trustedPause: TimeInterval = 30
     /// Who has listened for longer than this is not moved any more.
     static let moment: TimeInterval = 15
+    /// Playing, this device's place is this much ahead of the last one sent.
+    static let unsentListening = 30
     /// The server ignores places before this.
     static let firstSavedPlace = 5
 
@@ -220,6 +222,8 @@ enum PlacePolicy {
         let serverPlace = server?.position ?? 0
         guard let here = claim.here else { return serverPlace }
         if claim.ours.contains(where: { isSame($0, serverPlace) }) { return here }
+        // From a version that did not remember what the server had.
+        if claim.known == nil, server != nil, (0...unsentListening).contains(here - serverPlace) { return here }
         // Finished elsewhere since. Nothing is further than that.
         if let server, server.isCompleted, claim.known != nil,
            serverPlace == 0 || PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(serverPlace), knownDuration: knownDuration) {
@@ -231,26 +235,24 @@ enum PlacePolicy {
     }
 
     /// What to do when the server has answered. `startedAt` is where the
-    /// listener set off, `position` where they are now: only who has just
-    /// started, or is paused there, is moved.
-    static func answer(_ claim: PlaceClaim, startedAt: Int?, position: Int, server: Progress?, knownDuration: TimeInterval?) -> PlaceAnswer {
-        guard let startedAt, TimeInterval(abs(position - startedAt)) <= moment else {
-            return mayOverwrite(position: position, server: server?.position ?? 0, ours: claim.ours) ? .stay : .wait
-        }
+    /// listener set off, `position` where they are now. After more than a moment
+    /// theirs is the latest listening: they are never moved back, and forward
+    /// not before they pause.
+    static func answer(
+        _ claim: PlaceClaim, startedAt: Int?, position: Int, isPaused: Bool, server: Progress?, knownDuration: TimeInterval?
+    ) -> PlaceAnswer {
+        // A new book: nothing there to go to.
+        if claim.here == nil, server.map({ $0.position == 0 && !$0.isCompleted }) ?? true { return .stay }
         let target = ReplayPolicy.startPosition(
             place(claim, server: server, knownDuration: knownDuration),
             completed: server?.isCompleted == true,
             knownDuration: knownDuration
         )
-        if isSame(target, startedAt) { return .stay }
+        if let startedAt, isSame(target, startedAt) { return .stay }
         if let here = claim.here, isSame(target, here) { return .stay }
-        return .move(target)
-    }
-
-    /// Whether `position` may replace what the server has: nothing happened
-    /// elsewhere, or that place has been passed.
-    static func mayOverwrite(position: Int, server: Int, ours: [Int]) -> Bool {
-        server <= position || ours.contains { isSame($0, server) }
+        let hasListened = startedAt.map { TimeInterval(abs(position - $0)) > moment } ?? true
+        if hasListened, target <= position { return .stay }
+        return hasListened && !isPaused ? .wait : .move(target)
     }
 }
 

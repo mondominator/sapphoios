@@ -54,6 +54,11 @@ private actor TokenRefreshCoordinator {
         defer { inFlight[refreshToken] = nil }
         try await task.value
     }
+
+    /// Until no refresh of this token is under way.
+    func finish(_ refreshToken: String) async {
+        _ = try? await inFlight[refreshToken]?.value
+    }
 }
 
 /// Time from iOS to finish something small after the app left the screen.
@@ -74,12 +79,57 @@ private final class BackgroundTime {
     }
 }
 
+/// Signed out here, while the server may not know yet.
+struct EndedSession: Codable {
+    /// How long the server takes a refresh token.
+    static let life: TimeInterval = 90 * 24 * 3600
+
+    var id = UUID()
+    let serverURL: URL
+    var token: String
+    var refreshToken: String?
+    var endedAt = Date()
+}
+
+/// In the Keychain, like the tokens of the sign-in itself.
+struct EndedSessionStore {
+    static let key = "endedSessions"
+    private let keychain = KeychainService()
+
+    func all() -> [EndedSession] {
+        keychain.getData(Self.key).flatMap { try? JSONDecoder().decode([EndedSession].self, from: $0) } ?? []
+    }
+
+    /// Adds it, or replaces the one with the same id.
+    func save(_ session: EndedSession) {
+        write(all().filter { $0.id != session.id } + [session])
+    }
+
+    func remove(_ id: UUID) {
+        write(all().filter { $0.id != id })
+    }
+
+    private func write(_ sessions: [EndedSession]) {
+        if sessions.isEmpty {
+            keychain.delete(Self.key)
+        } else if let data = try? JSONEncoder().encode(sessions) {
+            keychain.setData(data, forKey: Self.key)
+        }
+    }
+}
+
 @Observable
 class SapphoAPI {
     private let authRepository: AuthRepository
     private let session: URLSession
     private let decoder: JSONDecoder
     private let refreshCoordinator = TokenRefreshCoordinator()
+    /// What a refresh brought for a sign-in that had ended by then, and the
+    /// refresh token it used. For `signOut`, which ends that session.
+    @ObservationIgnored @MainActor private var renewedTooLate: (used: String, tokens: RefreshResponse)?
+
+    private let endedSessions = EndedSessionStore()
+    @ObservationIgnored @MainActor private var sessionsBeingEnded: Set<UUID> = []
 
     /// Asks iOS not to suspend the app until the returned closure is called.
     typealias KeepAwake = @MainActor () -> (@MainActor () -> Void)
@@ -90,6 +140,16 @@ class SapphoAPI {
         self.authRepository = authRepository
         self.session = session
         self.decoder = JSONDecoder()
+
+        // Saved covers are for the person who loaded them. An expired sign-in
+        // is still the same person's.
+        var account = authRepository.accountKey
+        _ = authRepository.addSignInListener { [weak authRepository] in
+            guard let authRepository, authRepository.accountKey != account else { return }
+            account = authRepository.accountKey
+            ImageCache.shared.removeAll()
+            URLCache.shared.removeAllCachedResponses()
+        }
     }
 
     // MARK: - Work of several requests
@@ -156,6 +216,19 @@ class SapphoAPI {
         // not be sent again. Or signed out: the callers look at the session.
         guard await MainActor.run(body: { authRepository.refreshToken == refreshToken }) else { return }
 
+        let refreshed = try await renewedTokens(at: baseURL, refreshToken: refreshToken)
+        try await MainActor.run {
+            // Signed out while the server was answering: the new tokens are
+            // for a session that is over, or for somebody else's.
+            guard authRepository.refreshToken == refreshToken, authRepository.serverURL == baseURL else {
+                renewedTooLate = (refreshToken, refreshed)
+                throw APIError.notAuthenticated
+            }
+            authRepository.updateTokens(token: refreshed.token, refreshToken: refreshed.refreshToken)
+        }
+    }
+
+    private func renewedTokens(at baseURL: URL, refreshToken: String) async throws -> RefreshResponse {
         guard let url = URLComponents(url: baseURL.appendingPathComponent("api/auth/refresh"), resolvingAgainstBaseURL: true)?.url else {
             throw APIError.invalidURL
         }
@@ -189,14 +262,11 @@ class SapphoAPI {
               !refreshed.token.isEmpty, !refreshed.refreshToken.isEmpty else {
             throw APIError.invalidResponse
         }
-        try await MainActor.run {
-            // Signed out while the server was answering: the new tokens are
-            // for a session that is over, or for somebody else's.
-            guard authRepository.refreshToken == refreshToken, authRepository.serverURL == baseURL else {
-                throw APIError.notAuthenticated
-            }
-            authRepository.updateTokens(token: refreshed.token, refreshToken: refreshed.refreshToken)
-        }
+        return refreshed
+    }
+
+    private struct LogoutAnswer: Decodable {
+        let message: String
     }
 
     private struct RefreshRequest: Encodable {
@@ -396,20 +466,31 @@ class SapphoAPI {
 
     // MARK: - Authentication
 
+    /// Throws `LoginCodeRequired` for an account with two-step sign-in.
     func login(serverURL: URL, username: String, password: String) async throws -> AuthResponse {
-        let urlComponents = URLComponents(url: serverURL.appendingPathComponent("api/auth/login"), resolvingAgainstBaseURL: true)
-
-        guard let url = urlComponents?.url else {
-            throw APIError.invalidURL
+        let data = try await postSignIn(
+            serverURL, "api/auth/login", body: LoginRequest(username: username, password: password)
+        )
+        if let answer = try? decoder.decode(LoginCodeAnswer.self, from: data), answer.mfaRequired {
+            throw LoginCodeRequired(mfaToken: answer.mfaToken)
         }
+        return try decoder.decode(AuthResponse.self, from: data)
+    }
 
-        var request = URLRequest(url: url)
+    /// The second step: a code from the authenticator app, or a backup code.
+    func verifyLoginCode(serverURL: URL, mfaToken: String, code: String) async throws -> AuthResponse {
+        // Typed as "123 456"; the server wants the digits only.
+        let body = VerifyLoginCodeRequest(mfaToken: mfaToken, code: code.filter { $0.isLetter || $0.isNumber })
+        let data = try await postSignIn(serverURL, "api/auth/verify-mfa", body: body)
+        return try decoder.decode(AuthResponse.self, from: data)
+    }
+
+    private func postSignIn(_ serverURL: URL, _ endpoint: String, body: Encodable) async throws -> Data {
+        var request = URLRequest(url: serverURL.appendingPathComponent(endpoint))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         ClientInfo.apply(to: &request)
-
-        let credentials = LoginRequest(username: username, password: password)
-        request.httpBody = try JSONEncoder().encode(credentials)
+        request.httpBody = try JSONEncoder().encode(body)
 
         let data: Data
         let response: URLResponse
@@ -427,8 +508,91 @@ class SapphoAPI {
             let message = try? JSONDecoder().decode(ErrorResponse.self, from: data).displayMessage
             throw APIError.httpError(statusCode: httpResponse.statusCode, message: message)
         }
+        return data
+    }
 
-        return try decoder.decode(AuthResponse.self, from: data)
+    /// Signs out on this device at once, then tells the server, which ends the
+    /// session there too. Without an answer it is told later.
+    @MainActor
+    func signOut() {
+        let session = authRepository.session
+        authRepository.clear()
+        guard let session else { return }
+        let ended = EndedSession(serverURL: session.serverURL, token: session.token, refreshToken: session.refreshToken)
+        endedSessions.save(ended)
+        end([ended])
+    }
+
+    /// At launch, and when the network returns.
+    @MainActor
+    func endSignedOutSessions() {
+        end(endedSessions.all())
+    }
+
+    @MainActor
+    private func end(_ sessions: [EndedSession]) {
+        let new = sessions.filter { !sessionsBeingEnded.contains($0.id) }
+        guard !new.isEmpty else { return }
+        sessionsBeingEnded.formUnion(new.map(\.id))
+        let done = keepAwake()
+        Task {
+            for session in new {
+                if await endOnServer(session) { endedSessions.remove(session.id) }
+                sessionsBeingEnded.remove(session.id)
+            }
+            done()
+        }
+    }
+
+    /// The server takes only a valid access token here, so an expired one is
+    /// renewed once. The new tokens are for this alone. False when the server
+    /// has to be told again.
+    @MainActor
+    private func endOnServer(_ session: EndedSession) async -> Bool {
+        guard session.endedAt.timeIntervalSinceNow > -EndedSession.life else { return true }
+        var ended = session
+        if let refreshToken = ended.refreshToken {
+            await refreshCoordinator.finish(refreshToken)
+            if let late = renewedTooLate, late.used == refreshToken {
+                renewedTooLate = nil
+                ended.token = late.tokens.token
+                ended.refreshToken = late.tokens.refreshToken
+                endedSessions.save(ended)
+            }
+        }
+        var status = await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: ended.refreshToken)
+        if status == 401, let refreshToken = ended.refreshToken {
+            do {
+                let renewed = try await renewedTokens(at: ended.serverURL, refreshToken: refreshToken)
+                ended.token = renewed.token
+                ended.refreshToken = renewed.refreshToken
+                endedSessions.save(ended)
+                status = await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: ended.refreshToken)
+            } catch let refusal as APIError where refusal.isUnauthorized {
+                return true // It is over there.
+            } catch {
+                return false
+            }
+        }
+        guard let status else { return false }
+        return 200..<300 ~= status || [401, 403, 404].contains(status)
+    }
+
+    /// The status of the server's answer. Nil without one, also when a
+    /// network's sign-in page or a proxy answers in its place.
+    private func sendLogout(at serverURL: URL, token: String, refreshToken: String?) async -> Int? {
+        var request = URLRequest(url: serverURL.appendingPathComponent("api/auth/logout"), timeoutInterval: 20)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        ClientInfo.apply(to: &request)
+        request.httpBody = try? JSONEncoder().encode(["refreshToken": refreshToken])
+        guard let (data, response) = try? await session.data(for: request), let answer = response as? HTTPURLResponse,
+              answer.url?.host() == request.url?.host(), answer.url?.path() == request.url?.path() else { return nil }
+        let isFromServer = 200..<300 ~= answer.statusCode
+            ? (try? decoder.decode(LogoutAnswer.self, from: data)) != nil
+            : AuthFailurePolicy.isFromServer(data)
+        return isFromServer ? answer.statusCode : nil
     }
 
     // MARK: - Audiobooks
@@ -572,13 +736,17 @@ class SapphoAPI {
 
     func getAudiobooksBySeries(_ series: String) async throws -> [Audiobook] {
         // Without a limit the server returns only its default 50.
-        try await getAllAudiobookPages(filter: [URLQueryItem(name: "series", value: series)])
+        try await getAllAudiobookPages(filter: [URLQueryItem(name: "series", value: series), Self.exactName])
     }
 
     func getAudiobooksByAuthor(_ author: String) async throws -> [Audiobook] {
         // Without a limit the server returns only its default 50.
-        try await getAllAudiobookPages(filter: [URLQueryItem(name: "author", value: author)])
+        try await getAllAudiobookPages(filter: [URLQueryItem(name: "author", value: author), Self.exactName])
     }
+
+    /// Only this author or series, and not every name that contains it. Older
+    /// servers ignore it.
+    private static let exactName = URLQueryItem(name: "exact", value: "true")
 
     // MARK: - Progress
 
@@ -776,6 +944,11 @@ class SapphoAPI {
 
     func getAverageRating(audiobookId: Int) async throws -> AverageRating {
         try await request("api/ratings/audiobook/\(audiobookId)/average")
+    }
+
+    /// Takes the review with it.
+    func deleteRating(audiobookId: Int) async throws {
+        try await requestVoid("api/ratings/audiobook/\(audiobookId)", method: "DELETE")
     }
 
     func setRating(audiobookId: Int, rating: Int?, review: String? = nil) async throws -> UserRating {
@@ -1151,6 +1324,16 @@ private struct ErrorResponse: Codable {
 private struct LoginRequest: Codable {
     let username: String
     let password: String
+}
+
+private struct VerifyLoginCodeRequest: Encodable {
+    let mfaToken: String
+    let code: String
+
+    enum CodingKeys: String, CodingKey {
+        case mfaToken = "mfa_token"
+        case code = "token"
+    }
 }
 
 private struct ProgressUpdateRequest: Codable {

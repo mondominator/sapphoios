@@ -85,7 +85,7 @@ struct ChangePasswordRequiredView: View {
                     Button {
                         Task {
                             await audioPlayer.prepareForLogout()
-                            authRepository.clear()
+                            api?.signOut()
                         }
                     } label: {
                         Text("Log Out").growTapArea(16, 12)

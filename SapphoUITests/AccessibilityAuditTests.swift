@@ -129,6 +129,53 @@ final class AccessibilityAuditTests: XCTestCase {
         try audit("settings")
     }
 
+    /// Two-step sign-in: the code screen, a wrong code, and a code that came
+    /// too late.
+    func testCodeScreen() throws {
+        app = XCUIApplication()
+        app.launchArguments = ["-uiTestTwoStepSignIn"]
+        app.launch()
+        type("http://sappho.signin", into: app.textFields["Server URL"])
+        type("reader", into: app.textFields["Username"])
+        type("secret\n", into: app.secureTextFields["Password"])
+        tap(app.buttons["Login"])
+
+        let code = app.textFields["Code"]
+        XCTAssertTrue(code.waitForExistence(timeout: 10), "not asked for a code")
+        picture("code")
+        type("123 456\n", into: code)
+        XCTAssertTrue(message(startingWith: "Error: That code didn't work").waitForExistence(timeout: 10))
+        picture("code-wrong")
+        try audit("code")
+
+        type("a1b2c3d4\n", into: code)
+        XCTAssertTrue(message(startingWith: "Error: That took too long").waitForExistence(timeout: 10))
+        XCTAssertEqual(app.textFields["Username"].value as? String, "reader")
+        XCTAssertTrue(app.buttons["Login"].isEnabled, "the password is still there")
+        picture("code-late")
+    }
+
+    private func type(_ text: String, into field: XCUIElement) {
+        // A tap while the keyboard is moving can get lost.
+        for _ in 1...3 {
+            tap(field)
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            if XCTWaiter().wait(for: [focus], timeout: 3) == .completed { break }
+        }
+        field.typeText(text)
+    }
+
+    private func message(startingWith text: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", text)).firstMatch
+    }
+
+    private func picture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
     // MARK: - VoiceOver
 
     func testPlayerSaysPositionAndStates() {

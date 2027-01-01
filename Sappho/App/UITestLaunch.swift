@@ -12,6 +12,9 @@ enum UITestLaunch {
     /// 60 authors, one book each, and a wishlist with one line and its notification.
     static let libraryFixture = "-uiTestLibraryFixture"
 
+    /// Signed out, with a server that asks for a code (`UITestTwoStepSignIn`).
+    static let twoStepSignIn = "-uiTestTwoStepSignIn"
+
     @MainActor
     static func apply(authRepository: AuthRepository, audioPlayer: AudioPlayerService) {
         let arguments = ProcessInfo.processInfo.arguments
@@ -27,8 +30,40 @@ enum UITestLaunch {
             authRepository.useInMemorySession(serverURL: URL(string: "http://\(UITestLibraryFixture.host)")!, token: "ui-test")
         } else if arguments.contains(UITestBookshelf.argument) {
             UITestBookshelf.apply(authRepository: authRepository, audioPlayer: audioPlayer)
+        } else if arguments.contains(twoStepSignIn) {
+            URLProtocol.registerClass(UITestTwoStepSignIn.self)
         }
     }
+}
+
+/// Takes any password and asks for a code. The first code is wrong, and by the
+/// second one the time is up.
+final class UITestTwoStepSignIn: URLProtocol {
+    private static var codes = 0
+
+    override class func canInit(with request: URLRequest) -> Bool {
+        request.url?.host == "sappho.signin"
+    }
+
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let url = request.url else { return }
+        var status = 200
+        var body = #"{"mfa_required":true,"mfa_token":"ui-test","message":"MFA verification required"}"#
+        if url.path == "/api/auth/verify-mfa" {
+            Self.codes += 1
+            status = Self.codes == 1 ? 400 : 403
+            body = #"{"error":"No"}"#
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "application/json"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
 
 /// Answers the library requests a UI test needs; every other request fails

@@ -360,9 +360,9 @@ final class KeepYourPlacePolicyTests: XCTestCase {
     }
 
     private func answer(
-        _ claim: PlaceClaim, startedAt: Int? = 3600, position: Int = 3600, server: Sappho.Progress?
+        _ claim: PlaceClaim, startedAt: Int? = 3600, position: Int = 3600, isPaused: Bool = false, server: Sappho.Progress?
     ) -> PlaceAnswer {
-        PlacePolicy.answer(claim, startedAt: startedAt, position: position, server: server, knownDuration: 36_000)
+        PlacePolicy.answer(claim, startedAt: startedAt, position: position, isPaused: isPaused, server: server, knownDuration: 36_000)
     }
 
     private let stamp = "2026-10-06 12:00:00"
@@ -395,6 +395,15 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(PlaceClaim(), startedAt: 0, position: 2, server: try server(5000, at: stamp)), .move(5000), "new here")
     }
 
+    func testAnUpdateDoesNotGoBackToTheLastPlaceSent() throws {
+        let updated = PlaceClaim(here: 3600)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3580, at: stamp), knownDuration: 36_000), 3600)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3500, at: stamp), knownDuration: 36_000), 3500)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3620, at: stamp), knownDuration: 36_000), 3620)
+        let known = PlaceClaim(here: 3600, known: 3600)
+        XCTAssertEqual(PlacePolicy.place(known, server: try server(3580, at: stamp), knownDuration: 36_000), 3580)
+    }
+
     func testWhoIsListeningIsNotMoved() throws {
         let claim = PlaceClaim(here: 3600, known: 3600)
         XCTAssertEqual(answer(claim, position: 3610, server: try server(5000, at: stamp)), .move(5000))
@@ -402,6 +411,29 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(claim, startedAt: nil, server: try server(5000, at: stamp)), .wait)
         XCTAssertEqual(answer(claim, position: 5001, server: try server(5000, at: stamp)), .stay, "passed it")
         XCTAssertEqual(answer(claim, position: 3660, server: try server(3600, at: stamp)), .stay, "nothing happened there")
+    }
+
+    func testANewBookStaysWhereItIs() throws {
+        for server in [nil, try server(0, at: stamp)] {
+            XCTAssertEqual(answer(PlaceClaim(), startedAt: 30, position: 30, isPaused: true, server: server), .stay)
+            XCTAssertEqual(answer(PlaceClaim(), startedAt: 30, position: 3600, server: server), .stay)
+        }
+    }
+
+    func testWhoHasListenedIsNeverMovedBack() throws {
+        let claim = PlaceClaim(here: 1000, known: 1000)
+        for isPaused in [false, true] {
+            for elsewhere in [try server(985, at: stamp), try server(0, completed: 1, at: stamp), nil] {
+                XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, isPaused: isPaused, server: elsewhere), .stay)
+            }
+        }
+        let further = try server(5000, at: stamp)
+        XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, server: further), .wait)
+        XCTAssertEqual(answer(claim, startedAt: 1000, position: 4600, isPaused: true, server: further), .move(5000))
+        XCTAssertEqual(
+            answer(claim, startedAt: 1000, position: 1005, isPaused: true, server: try server(985, at: stamp)), .move(985),
+            "has only just started"
+        )
     }
 
     func testOnlyListeningEndsAChapter() {

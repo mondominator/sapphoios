@@ -162,6 +162,7 @@ final class LibraryPagingTests: XCTestCase {
         let bySeries = try await api.getAudiobooksBySeries("Discworld")
         XCTAssertEqual(byAuthor.count, 75)
         XCTAssertEqual(bySeries.count, 75)
+        XCTAssertEqual(listRequests.map { query($0)["exact"] }, ["true", "true"], "only books by that name")
     }
 
     // MARK: - Library count
