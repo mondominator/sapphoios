@@ -29,7 +29,7 @@ struct Audiobook: Codable, Identifiable, Hashable {
     let fileCount: Int
     let isMultiFile: Int?
     let createdAt: String
-    let progress: Progress?
+    var progress: Progress?
     let chapters: [Chapter]?
     let isFavorite: Bool
     let isQueued: Bool?

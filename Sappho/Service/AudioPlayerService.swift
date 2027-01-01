@@ -998,6 +998,34 @@ class AudioPlayerService: NSObject {
         }
     }
 
+    // MARK: - Not finished after all
+
+    /// Takes the "finished" off a book. The server answers with the place the
+    /// book was at when it was marked; everything this device remembers has to
+    /// agree, or the end of the book would be sent back and finish it again.
+    func markNotFinished(audiobookId: Int) async throws -> Progress {
+        guard let api else { throw APIError.notAuthenticated }
+        let account = api.accountKey
+        let place = try await api.markNotFinished(audiobookId: audiobookId)
+        if let account {
+            progressStore.removePending(account: account, audiobookId: audiobookId)
+        }
+
+        let isLoaded = currentAudiobook?.id == audiobookId
+        // Somebody listening to it right now stays where they are.
+        let position = isLoaded && isPlaying ? Int(self.position) : place.position
+        if let account {
+            progressStore.saveLocal(account: account, audiobookId: audiobookId, position: position)
+        }
+        DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: position, completed: 0)
+        if isLoaded, !isPlaying {
+            self.position = TimeInterval(position)
+            await seek(to: TimeInterval(position))
+            savePlaybackState()
+        }
+        return place
+    }
+
     // MARK: - Logout
 
     /// Everything playback-related that must happen before the session is

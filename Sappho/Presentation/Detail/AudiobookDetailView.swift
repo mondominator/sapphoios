@@ -320,13 +320,13 @@ struct AudiobookDetailView: View {
                 }
 
                 moreMenuItem(
-                    icon: "checkmark.circle",
-                    title: "Mark Finished",
-                    subtitle: "Mark as completed",
+                    icon: isCompleted ? "arrow.uturn.backward.circle" : "checkmark.circle",
+                    title: isCompleted ? "Mark as Not Finished" : "Mark Finished",
+                    subtitle: isCompleted ? "Go back to where you were" : "Mark as completed",
                     color: .sapphoSuccess
                 ) {
                     showMoreMenu = false
-                    Task { await markFinished() }
+                    Task { await isCompleted ? markNotFinished() : markFinished() }
                 }
 
                 if hasProgress {
@@ -1328,6 +1328,20 @@ struct AudiobookDetailView: View {
             showToast("Marked as finished")
         } catch {
             showToast("Failed to mark finished")
+        }
+    }
+
+    private func markNotFinished() async {
+        do {
+            let place = try await audioPlayer.markNotFinished(audiobookId: displayBook.id)
+            // Right at once, also if the refresh below fails.
+            var book = displayBook
+            book.progress = place
+            fullAudiobook = book
+            await loadFullAudiobook()
+            showToast("Marked as not finished")
+        } catch {
+            showToast("Failed to mark as not finished")
         }
     }
 

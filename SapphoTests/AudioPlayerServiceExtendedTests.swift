@@ -300,3 +300,112 @@ final class AudioPlayerServiceExtendedTests: XCTestCase {
         XCTAssertEqual(playerService.sleepTimerRemaining, 0, "0 minutes should set 0 seconds remaining")
     }
 }
+
+// MARK: - Unknown length, and "not finished" after all
+
+@MainActor
+final class UnknownLengthAndNotFinishedTests: XCTestCase {
+    private let keys = ["lastPlayedAudiobookId", "lastPlayedPosition", "pendingProgressByAccount", "localProgressByAccount"]
+    private var authRepo: AuthRepository!
+    private var api: SapphoAPI!
+    private var player: AudioPlayerService!
+    private var account = ""
+
+    override func setUp() async throws {
+        try await super.setUp()
+        MockURLProtocol.reset()
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        authRepo = AuthRepository()
+        authRepo.clear()
+        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":1,"username":"u","is_admin":0}"#.utf8))
+        authRepo.store(serverURL: URL(string: "https://sappho.test.com")!, token: "t", refreshToken: nil, user: user)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        api = SapphoAPI(authRepository: authRepo, session: URLSession(configuration: config))
+        player = AudioPlayerService()
+        player.configure(api: api)
+        account = try XCTUnwrap(api.accountKey)
+    }
+
+    override func tearDown() async throws {
+        player = nil
+        authRepo.clear()
+        MockURLProtocol.reset()
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        try await super.tearDown()
+    }
+
+    private func answer(_ body: String, toPathEnding suffix: String) {
+        MockURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+             Data((request.url!.path.hasSuffix(suffix) ? body : "[]").utf8))
+        }
+    }
+
+    func testSkippingForwardWithAnUnknownLengthGoesForward() async throws {
+        player.currentAudiobook = Audiobook(id: 42, title: "Book")
+        player.position = 100
+        player.skipForward(seconds: 30)
+
+        let deadline = Date().addingTimeInterval(3)
+        while player.position == 100, Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(player.position, 130)
+    }
+
+    func testABookWithoutALengthDoesNotKeepTheLastOnes() async {
+        UserDefaults.standard.set(42, forKey: "lastPlayedAudiobookId")
+        player.duration = 600
+        answer(#"{"id":42,"title":"Book"}"#, toPathEnding: "audiobooks/42")
+
+        await player.restoreLastPlayed()
+
+        XCTAssertEqual(player.currentAudiobook?.id, 42)
+        XCTAssertEqual(player.duration, 0)
+    }
+
+    /// The book ended, so the player and the offline queue are at its end.
+    /// Either would finish it again.
+    func testNotFinishedMovesEverythingBackToTheServersPlace() async throws {
+        let store = ProgressStore()
+        store.savePending(account: account, audiobookId: 42, position: 35_990)
+        store.savePending(account: account, audiobookId: 7, position: 50)
+        store.saveLocal(account: account, audiobookId: 42, position: 35_990)
+        player.currentAudiobook = Audiobook(id: 42, title: "Book", duration: 36_000)
+        player.position = 35_990
+        answer(#"{"position":1200,"completed":0}"#, toPathEnding: "audiobooks/42/finished")
+
+        let place = try await player.markNotFinished(audiobookId: 42)
+
+        XCTAssertEqual(place.position, 1200)
+        XCTAssertFalse(place.isCompleted)
+        XCTAssertEqual(player.position, 1200)
+        XCTAssertEqual(store.pending(account: account), [7: 50], "only this book leaves the queue")
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: 42)?.position, 1200)
+    }
+
+    func testNotFinishedDoesNotMoveSomebodyWhoIsListening() async throws {
+        player.currentAudiobook = Audiobook(id: 42, title: "Book", duration: 36_000)
+        player.position = 500
+        player.isPlaying = true
+        answer(#"{"position":1200,"completed":0}"#, toPathEnding: "audiobooks/42/finished")
+
+        _ = try await player.markNotFinished(audiobookId: 42)
+
+        XCTAssertEqual(player.position, 500)
+    }
+
+    func testAFailedCallChangesNothing() async {
+        let store = ProgressStore()
+        store.savePending(account: account, audiobookId: 42, position: 35_990)
+        MockURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        do {
+            _ = try await player.markNotFinished(audiobookId: 42)
+            XCTFail("Should have thrown")
+        } catch {}
+        XCTAssertEqual(store.pending(account: account), [42: 35_990])
+    }
+}

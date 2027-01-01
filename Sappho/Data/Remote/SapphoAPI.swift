@@ -599,6 +599,11 @@ class SapphoAPI {
         try await requestVoid("api/audiobooks/\(audiobookId)/progress", method: "POST", body: body)
     }
 
+    /// Answers with the place the book was at when it was marked finished.
+    func markNotFinished(audiobookId: Int) async throws -> Progress {
+        try await request("api/audiobooks/\(audiobookId)/finished", method: "DELETE")
+    }
+
     // MARK: - Chapters
 
     func getChapters(audiobookId: Int) async throws -> [Chapter] {
