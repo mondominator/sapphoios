@@ -994,6 +994,7 @@ final class KeepYourPlaceTests: XCTestCase {
         try await Task.sleep(for: .seconds(1))
         XCTAssertEqual(player.position, 3700)
         XCTAssertEqual(sent, [], "nor is the place there overwritten")
+        XCTAssertEqual(store.pending(account: account), [bookId: 3630], "and the one here waits")
     }
 
     func testAPlaceWaitsWhenTheServerDoesNotAnswer() async throws {

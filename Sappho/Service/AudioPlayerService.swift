@@ -191,6 +191,7 @@ class AudioPlayerService: NSObject {
         NetworkMonitor.shared.onReturn = { [weak self] in
             MainActor.assumeIsolated { self?.networkReturned() }
         }
+        api.endSignedOutSessions()
     }
 
     /// Who is listening.
@@ -1314,6 +1315,7 @@ class AudioPlayerService: NSObject {
     }
 
     private func networkReturned() {
+        api?.endSignedOutSessions()
         syncPendingProgress()
         if placeQuestion != nil { Task { await askServer() } }
     }

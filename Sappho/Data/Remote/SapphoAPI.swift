@@ -79,6 +79,45 @@ private final class BackgroundTime {
     }
 }
 
+/// Signed out here, while the server may not know yet.
+struct EndedSession: Codable {
+    /// How long the server takes a refresh token.
+    static let life: TimeInterval = 90 * 24 * 3600
+
+    var id = UUID()
+    let serverURL: URL
+    var token: String
+    var refreshToken: String?
+    var endedAt = Date()
+}
+
+/// In the Keychain, like the tokens of the sign-in itself.
+struct EndedSessionStore {
+    static let key = "endedSessions"
+    private let keychain = KeychainService()
+
+    func all() -> [EndedSession] {
+        keychain.getData(Self.key).flatMap { try? JSONDecoder().decode([EndedSession].self, from: $0) } ?? []
+    }
+
+    /// Adds it, or replaces the one with the same id.
+    func save(_ session: EndedSession) {
+        write(all().filter { $0.id != session.id } + [session])
+    }
+
+    func remove(_ id: UUID) {
+        write(all().filter { $0.id != id })
+    }
+
+    private func write(_ sessions: [EndedSession]) {
+        if sessions.isEmpty {
+            keychain.delete(Self.key)
+        } else if let data = try? JSONEncoder().encode(sessions) {
+            keychain.setData(data, forKey: Self.key)
+        }
+    }
+}
+
 @Observable
 class SapphoAPI {
     private let authRepository: AuthRepository
@@ -88,6 +127,9 @@ class SapphoAPI {
     /// What a refresh brought for a sign-in that had ended by then, and the
     /// refresh token it used. For `signOut`, which ends that session.
     @ObservationIgnored @MainActor private var renewedTooLate: (used: String, tokens: RefreshResponse)?
+
+    private let endedSessions = EndedSessionStore()
+    @ObservationIgnored @MainActor private var sessionsBeingEnded: Set<UUID> = []
 
     /// Asks iOS not to suspend the app until the returned closure is called.
     typealias KeepAwake = @MainActor () -> (@MainActor () -> Void)
@@ -466,36 +508,70 @@ class SapphoAPI {
     }
 
     /// Signs out on this device at once, then tells the server, which ends the
-    /// session there too. Without a connection only the first happens.
+    /// session there too. Without an answer it is told later.
     @MainActor
     func signOut() {
-        let ended = authRepository.session
+        let session = authRepository.session
         authRepository.clear()
-        guard let ended else { return }
+        guard let session else { return }
+        let ended = EndedSession(serverURL: session.serverURL, token: session.token, refreshToken: session.refreshToken)
+        endedSessions.save(ended)
+        end([ended])
+    }
 
+    /// At launch, and when the network returns.
+    @MainActor
+    func endSignedOutSessions() {
+        end(endedSessions.all())
+    }
+
+    @MainActor
+    private func end(_ sessions: [EndedSession]) {
+        let new = sessions.filter { !sessionsBeingEnded.contains($0.id) }
+        guard !new.isEmpty else { return }
+        sessionsBeingEnded.formUnion(new.map(\.id))
         let done = keepAwake()
         Task {
-            await endOnServer(ended)
+            for session in new {
+                if await endOnServer(session) { endedSessions.remove(session.id) }
+                sessionsBeingEnded.remove(session.id)
+            }
             done()
         }
     }
 
     /// The server takes only a valid access token here, so an expired one is
-    /// renewed once. The new tokens are for this alone and never stored.
+    /// renewed once. The new tokens are for this alone. False when the server
+    /// has to be told again.
     @MainActor
-    private func endOnServer(_ ended: AuthRepository.Session) async {
-        guard let refreshToken = ended.refreshToken else {
-            _ = await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: nil)
-            return
+    private func endOnServer(_ session: EndedSession) async -> Bool {
+        guard session.endedAt.timeIntervalSinceNow > -EndedSession.life else { return true }
+        var ended = session
+        if let refreshToken = ended.refreshToken {
+            await refreshCoordinator.finish(refreshToken)
+            if let late = renewedTooLate, late.used == refreshToken {
+                renewedTooLate = nil
+                ended.token = late.tokens.token
+                ended.refreshToken = late.tokens.refreshToken
+                endedSessions.save(ended)
+            }
         }
-        await refreshCoordinator.finish(refreshToken)
-        if let late = renewedTooLate, late.used == refreshToken {
-            renewedTooLate = nil
-            _ = await sendLogout(at: ended.serverURL, token: late.tokens.token, refreshToken: late.tokens.refreshToken)
-        } else if await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: refreshToken) == 401,
-                  let renewed = try? await renewedTokens(at: ended.serverURL, refreshToken: refreshToken) {
-            _ = await sendLogout(at: ended.serverURL, token: renewed.token, refreshToken: renewed.refreshToken)
+        var status = await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: ended.refreshToken)
+        if status == 401, let refreshToken = ended.refreshToken {
+            do {
+                let renewed = try await renewedTokens(at: ended.serverURL, refreshToken: refreshToken)
+                ended.token = renewed.token
+                ended.refreshToken = renewed.refreshToken
+                endedSessions.save(ended)
+                status = await sendLogout(at: ended.serverURL, token: ended.token, refreshToken: ended.refreshToken)
+            } catch let refusal as APIError where refusal.isUnauthorized {
+                return true // It is over there.
+            } catch {
+                return false
+            }
         }
+        guard let status else { return false }
+        return 200..<300 ~= status || [401, 403, 404].contains(status)
     }
 
     /// The status of the answer, or nil without one.

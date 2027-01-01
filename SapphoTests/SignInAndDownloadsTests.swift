@@ -15,6 +15,7 @@ final class SignInAndDownloadsTests: XCTestCase {
         MockURLProtocol.reset()
         auth = AuthRepository()
         auth.clear()
+        KeychainService().delete(EndedSessionStore.key)
         api = SapphoAPI(authRepository: auth, session: URLSession(configuration: Self.mocked))
         root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -27,6 +28,7 @@ final class SignInAndDownloadsTests: XCTestCase {
             store.clear(account: auth.accountKey!)
         }
         auth.clear()
+        KeychainService().delete(EndedSessionStore.key)
         MockURLProtocol.reset()
         try? FileManager.default.removeItem(at: root)
     }
@@ -139,6 +141,54 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.capturedRequests.filter { $0.url?.path == "/api/auth/refresh" }.count, 1)
         XCTAssertNil(auth.token)
         XCTAssertNil(auth.refreshToken)
+    }
+
+    private func launchPlayer() -> AudioPlayerService {
+        api = SapphoAPI(authRepository: auth, session: URLSession(configuration: Self.mocked))
+        let player = AudioPlayerService()
+        player.configure(api: api)
+        return player
+    }
+
+    func testSigningOutOfflineIsToldToTheServerLater() async throws {
+        signIn(1)
+        MockURLProtocol.requestHandler = { _ in throw URLError(.notConnectedToInternet) }
+        let player = launchPlayer()
+        api.signOut()
+        try await wait("the first try") { logouts.count == 1 }
+        try await Task.sleep(for: .milliseconds(200))
+
+        NetworkMonitor.shared.onReturn?()
+        try await wait("the second try") { logouts.count == 2 }
+        try await Task.sleep(for: .milliseconds(200))
+
+        serverAnswers()
+        let next = launchPlayer()
+        try await wait("the third try") { logouts.count == 3 }
+        XCTAssertEqual(logouts.map(bearer), Array(repeating: "Bearer token-1", count: 3))
+        XCTAssertEqual(try body(logouts.last), ["refreshToken": "refresh-1"])
+
+        // The server knows now.
+        try await Task.sleep(for: .milliseconds(200))
+        NetworkMonitor.shared.onReturn?()
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(logouts.count, 3)
+        withExtendedLifetime((player, next)) {}
+    }
+
+    func testAnEndedSessionIsForgottenWhenItIsOver() async throws {
+        EndedSessionStore().save(EndedSession(serverURL: server, token: "a", refreshToken: "b", endedAt: Date().addingTimeInterval(-91 * 24 * 3600)))
+        MockURLProtocol.requestHandler = { request in // the server refuses it
+            (HTTPURLResponse(url: request.url!, statusCode: 401, httpVersion: nil, headerFields: nil)!, Data(#"{"error":"No"}"#.utf8))
+        }
+        _ = launchPlayer()
+        try await wait("the list") { EndedSessionStore().all().isEmpty }
+        XCTAssertEqual(logouts.count, 0)
+
+        EndedSessionStore().save(EndedSession(serverURL: server, token: "a", refreshToken: "b"))
+        _ = launchPlayer()
+        try await wait("the list") { EndedSessionStore().all().isEmpty }
+        XCTAssertEqual(logouts.count, 1)
     }
 
     // MARK: - Covers

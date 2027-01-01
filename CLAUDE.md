@@ -182,8 +182,9 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 5 minutes; `LoginView` then shows the code form and calls `verifyLoginCode` (app code or
 backup code). 400 = wrong code, stay there; 403 = too late, back to the password.
 **Sign-out:** `prepareForLogout()` (5 s at most), then `SapphoAPI.signOut()`: clears this
-device at once and tells the server afterwards (an expired token is renewed once for that,
-never stored). Covers are removed whenever the account changes.
+device at once and tells the server afterwards (an expired token is renewed once for that).
+Without an answer the ended session waits in the Keychain (`EndedSessionStore`) for the
+next start or connection. Covers are removed whenever the account changes.
 
 **Auth semantics:** a 401 is answered with one token refresh, shared by all requests.
 Only the server's own refusal of that refresh (401/403 with a JSON `error`,
