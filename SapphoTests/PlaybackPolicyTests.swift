@@ -359,18 +359,81 @@ final class KeepYourPlacePolicyTests: XCTestCase {
             #"{"position":\#(position),"completed":\#(completed),"updated_at":"\#(stamp)"}"#.utf8))
     }
 
-    func testAPausedPlaceIsNoNews() {
-        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: true, position: 3600, recorded: 3600))
-        XCTAssertFalse(PlaceRecordPolicy.isNews(wasListening: false, position: 3600, recorded: 3600))
-        XCTAssertFalse(PlaceRecordPolicy.isNews(wasListening: false, position: 3570, recorded: 3600), "a tap or two on skip")
-        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: false, position: 7200, recorded: 3600), "a picked chapter")
-        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: false, position: 60, recorded: 3600))
+    private func answer(
+        _ claim: PlaceClaim, startedAt: Int? = 3600, position: Int = 3600, server: Sappho.Progress?
+    ) -> PlaceAnswer {
+        PlacePolicy.answer(claim, startedAt: startedAt, position: position, server: server, knownDuration: 36_000)
     }
 
-    func testTheServerIsAskedAfterALongPause() {
-        XCTAssertFalse(PlaceRecordPolicy.shouldAskServer(pausedFor: 5))
-        XCTAssertTrue(PlaceRecordPolicy.shouldAskServer(pausedFor: 31))
-        XCTAssertTrue(PlaceRecordPolicy.shouldAskServer(pausedFor: nil))
+    private let stamp = "2026-10-06 12:00:00"
+
+    func testOnlyAPlaceTheServerDidNotHaveBeforeIsNewer() throws {
+        let sent = PlaceClaim(here: 3600, known: 3600)
+        XCTAssertEqual(answer(sent, server: try server(3600, at: stamp)), .stay)
+        XCTAssertEqual(answer(sent, server: try server(5000, at: stamp)), .move(5000))
+        XCTAssertEqual(answer(sent, server: try server(1000, at: stamp)), .move(1000), "went back elsewhere")
+        XCTAssertEqual(answer(sent, server: nil), .move(0), "cleared elsewhere")
+        XCTAssertEqual(answer(sent, server: try server(0, completed: 1, at: stamp)), .move(0), "finished elsewhere")
+
+        // Skipped back while paused: the server's place is this phone's own.
+        let skipped = PlaceClaim(here: 3570, known: 3600)
+        XCTAssertEqual(answer(skipped, startedAt: 3570, position: 3570, server: try server(3600, at: stamp)), .stay)
+        // Sent without an answer.
+        let lost = PlaceClaim(here: 3700, isUnsent: true, known: 3600, pending: 3650)
+        XCTAssertEqual(answer(lost, startedAt: 3700, position: 3700, server: try server(3650, at: stamp)), .stay)
+    }
+
+    func testListeningTheServerWasNotToldAboutCounts() throws {
+        let offline = PlaceClaim(here: 3600, isUnsent: true)
+        XCTAssertEqual(answer(offline, server: nil), .stay, "only ever heard offline")
+        XCTAssertEqual(answer(offline, server: try server(1000, at: stamp)), .stay)
+        XCTAssertEqual(answer(offline, server: try server(5000, at: stamp)), .move(5000))
+        XCTAssertEqual(
+            answer(PlaceClaim(here: 3600, isUnsent: true, known: 3000), server: try server(0, completed: 1, at: stamp)),
+            .move(0), "nothing is further than finished"
+        )
+        XCTAssertEqual(answer(PlaceClaim(), startedAt: 0, position: 2, server: try server(5000, at: stamp)), .move(5000), "new here")
+    }
+
+    func testWhoIsListeningIsNotMoved() throws {
+        let claim = PlaceClaim(here: 3600, known: 3600)
+        XCTAssertEqual(answer(claim, position: 3610, server: try server(5000, at: stamp)), .move(5000))
+        XCTAssertEqual(answer(claim, position: 3660, server: try server(5000, at: stamp)), .wait)
+        XCTAssertEqual(answer(claim, startedAt: nil, server: try server(5000, at: stamp)), .wait)
+        XCTAssertEqual(answer(claim, position: 5001, server: try server(5000, at: stamp)), .stay, "passed it")
+        XCTAssertEqual(answer(claim, position: 3660, server: try server(3600, at: stamp)), .stay, "nothing happened there")
+    }
+
+    func testOnlyListeningEndsAChapter() {
+        let chapters = [0.0, 100, 200].enumerated().map {
+            Chapter(id: $0.offset, audiobookId: 1, chapterNumber: $0.offset + 1, startTime: $0.element, duration: 100, title: nil)
+        }
+        XCTAssertEqual(ChapterPolicy.chapter(at: 99, in: chapters)?.id, 0)
+        XCTAssertEqual(ChapterPolicy.chapter(at: 99.95, in: chapters)?.id, 1, "a seek to its start may land a hair before")
+        XCTAssertTrue(ChapterPolicy.hasEnded(chapters[0], now: chapters[1]))
+        XCTAssertFalse(ChapterPolicy.hasEnded(chapters[1], now: chapters[1]))
+        XCTAssertFalse(ChapterPolicy.hasEnded(chapters[1], now: chapters[0]))
+        XCTAssertFalse(ChapterPolicy.hasEnded(nil, now: chapters[0]))
+    }
+
+    func testWhatPlayedOnHeadphonesDoesNotGoOnFromTheSpeaker() {
+        XCTAssertTrue(InterruptionPolicy.staysPaused(afterDisconnect: [.builtInSpeaker]))
+        XCTAssertTrue(InterruptionPolicy.staysPaused(afterDisconnect: [.builtInReceiver]))
+        XCTAssertFalse(InterruptionPolicy.staysPaused(afterDisconnect: [.bluetoothHFP]), "the headset took the call")
+    }
+
+    func testWhatTheServerWasNotToldAbout() {
+        let store = ProgressStore(defaults: UserDefaults(suiteName: "ProgressStoreTests-\(UUID().uuidString)")!)
+        XCTAssertFalse(store.isUnsent(account: "a", audiobookId: 1))
+        store.saveLocal(account: "a", audiobookId: 1, position: 50)
+        XCTAssertTrue(store.isUnsent(account: "a", audiobookId: 1))
+        store.serverHas(50, account: "a", audiobookId: 1)
+        XCTAssertFalse(store.isUnsent(account: "a", audiobookId: 1))
+        XCTAssertNil(store.knownServerPlace(account: "b", audiobookId: 1))
+        store.savePending(account: "a", audiobookId: 1, position: 50)
+        XCTAssertTrue(store.isUnsent(account: "a", audiobookId: 1))
+        store.clear(account: "a")
+        XCTAssertNil(store.knownServerPlace(account: "a", audiobookId: 1))
     }
 
     func testAFinishedBookStartsOverFromItsEndOnly() {
@@ -381,16 +444,15 @@ final class KeepYourPlacePolicyTests: XCTestCase {
     }
 
     func testAWaitingFinishGivesWayToListeningElsewhereSince() throws {
-        let before = "2026-10-06 11:00:00", after = "2026-10-06 13:00:00"
-        func sends(_ progress: Sappho.Progress?) -> Bool {
-            PendingFinishPolicy.shouldSend(finishedAt: finishedAt, server: progress, knownDuration: 36_000)
+        func sends(_ progress: Sappho.Progress?, known: Int? = 1_200) -> Bool {
+            PendingFinishPolicy.shouldSend(known: known, server: progress, knownDuration: 36_000)
         }
         XCTAssertTrue(sends(nil))
-        XCTAssertTrue(sends(try server(1_200, at: before)))
-        XCTAssertFalse(sends(try server(1_200, at: after)))
-        XCTAssertFalse(sends(try server(0, completed: 1, at: after)), "finished there already")
-        XCTAssertTrue(sends(try server(35_980, at: after)), "this phone's last position, by a fast server clock")
-        XCTAssertTrue(sends(try server(0, at: after)), "only put up next")
+        XCTAssertTrue(sends(try server(1_200, at: stamp)))
+        XCTAssertFalse(sends(try server(5_000, at: stamp)))
+        XCTAssertFalse(sends(try server(5_000, at: stamp), known: nil))
+        XCTAssertTrue(sends(try server(35_980, at: stamp)), "this phone's last position, sent without an answer")
+        XCTAssertTrue(sends(try server(0, at: stamp)), "only put up next")
     }
 
     func testTheQueueKeepsAFinishWhenListeningAgain() {
