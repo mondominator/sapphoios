@@ -348,3 +348,82 @@ final class PositionMathTests: XCTestCase {
                        "the stored length is shorter than the audio")
     }
 }
+
+// MARK: - Keeping the place across devices
+
+final class KeepYourPlacePolicyTests: XCTestCase {
+    private let finishedAt = ISO8601DateFormatter().date(from: "2026-10-06T12:00:00Z")!
+
+    private func server(_ position: Int, completed: Int = 0, at stamp: String) throws -> Sappho.Progress {
+        try JSONDecoder().decode(Sappho.Progress.self, from: Data(
+            #"{"position":\#(position),"completed":\#(completed),"updated_at":"\#(stamp)"}"#.utf8))
+    }
+
+    func testAPausedPlaceIsNoNews() {
+        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: true, position: 3600, recorded: 3600))
+        XCTAssertFalse(PlaceRecordPolicy.isNews(wasListening: false, position: 3600, recorded: 3600))
+        XCTAssertFalse(PlaceRecordPolicy.isNews(wasListening: false, position: 3570, recorded: 3600), "a tap or two on skip")
+        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: false, position: 7200, recorded: 3600), "a picked chapter")
+        XCTAssertTrue(PlaceRecordPolicy.isNews(wasListening: false, position: 60, recorded: 3600))
+    }
+
+    func testTheServerIsAskedAfterALongPause() {
+        XCTAssertFalse(PlaceRecordPolicy.shouldAskServer(pausedFor: 5))
+        XCTAssertTrue(PlaceRecordPolicy.shouldAskServer(pausedFor: 31))
+        XCTAssertTrue(PlaceRecordPolicy.shouldAskServer(pausedFor: nil))
+    }
+
+    func testAFinishedBookStartsOverFromItsEndOnly() {
+        XCTAssertEqual(ReplayPolicy.startPosition(35_999, completed: true, knownDuration: 36_000), 0)
+        XCTAssertEqual(ReplayPolicy.startPosition(1_200, completed: true, knownDuration: 36_000), 1_200, "already listening again")
+        XCTAssertEqual(ReplayPolicy.startPosition(35_999, completed: false, knownDuration: 36_000), 35_999)
+        XCTAssertEqual(ReplayPolicy.startPosition(35_999, completed: true, knownDuration: nil), 35_999)
+    }
+
+    func testAWaitingFinishGivesWayToListeningElsewhereSince() throws {
+        let before = "2026-10-06 11:00:00", after = "2026-10-06 13:00:00"
+        func sends(_ progress: Sappho.Progress?) -> Bool {
+            PendingFinishPolicy.shouldSend(finishedAt: finishedAt, server: progress, knownDuration: 36_000)
+        }
+        XCTAssertTrue(sends(nil))
+        XCTAssertTrue(sends(try server(1_200, at: before)))
+        XCTAssertFalse(sends(try server(1_200, at: after)))
+        XCTAssertFalse(sends(try server(0, completed: 1, at: after)), "finished there already")
+        XCTAssertTrue(sends(try server(35_980, at: after)), "this phone's last position, by a fast server clock")
+        XCTAssertTrue(sends(try server(0, at: after)), "only put up next")
+    }
+
+    func testTheQueueKeepsAFinishWhenListeningAgain() {
+        let store = ProgressStore(defaults: UserDefaults(suiteName: "ProgressStoreTests-\(UUID().uuidString)")!)
+        store.savePending(account: "a", audiobookId: 1, position: 35_000)
+        XCTAssertNil(store.pendingFinish(account: "a", audiobookId: 1))
+        store.savePendingFinish(account: "a", audiobookId: 1, at: finishedAt)
+        XCTAssertEqual(store.pending(account: "a"), [1: 0], "the place before the end is over")
+        store.savePending(account: "a", audiobookId: 1, position: 40)
+        XCTAssertEqual(store.pending(account: "a"), [1: 40])
+        XCTAssertEqual(store.pendingFinish(account: "a", audiobookId: 1), finishedAt)
+        store.removePending(account: "a", audiobookId: 1)
+        XCTAssertNil(store.pendingFinish(account: "a", audiobookId: 1))
+    }
+
+    func testAQueueSavedByAnOlderVersionIsRead() {
+        let defaults = UserDefaults(suiteName: "ProgressStoreTests-\(UUID().uuidString)")!
+        defaults.set(Data(#"{"a":{"7":{"position":50,"updatedAt":1}}}"#.utf8), forKey: "pendingProgressByAccount")
+        XCTAssertEqual(ProgressStore(defaults: defaults).pending(account: "a"), [7: 50])
+    }
+
+    func testTheTypeOfADownloadedFile() {
+        func type(_ bytes: [UInt8]) -> String? { DownloadedFileType.mimeType(leadingBytes: Data(bytes)) }
+        func type(_ text: String) -> String? { type(Array(text.utf8)) }
+        XCTAssertEqual(type("ID3\u{4}"), "audio/mpeg")
+        XCTAssertEqual(type([0xFF, 0xFB, 0x90, 0x00]), "audio/mpeg")
+        XCTAssertEqual(type([0xFF, 0xF3, 0x90, 0x00]), "audio/mpeg")
+        XCTAssertEqual(type([0xFF, 0xF1, 0x50, 0x80]), "audio/aac")
+        XCTAssertEqual(type("fLaC"), "audio/flac")
+        XCTAssertEqual(type("RIFF1234WAVE"), "audio/wav")
+        XCTAssertEqual(type("FORM1234AIFF"), "audio/aiff")
+        XCTAssertEqual(type("OggS"), "audio/ogg")
+        XCTAssertNil(type([0, 0, 0, 0x20] + Array("ftypM4B ".utf8)), "an m4b is named right")
+        XCTAssertNil(type([]))
+    }
+}

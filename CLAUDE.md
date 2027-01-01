@@ -113,6 +113,12 @@ Sappho/
   Logout (`prepareForLogout()`) sends the final position, then clears the queue.
 - Start position = newer of server `progress.updated_at` and the locally saved
   position (`ProgressReconciler`). Play on the already-loaded book resumes it.
+- A paused player sends and saves nothing (`PlaceRecordPolicy`), except a place picked
+  while paused. Play after more than 30 s paused, and every play from a list, asks the
+  server in the background and moves to a newer place (`confirmPlace`); until it has
+  answered, positions go out with `isReplay`
+- Clearing and finishing save 0 as the newest local place (`startOver`); a finish the
+  server was not told about waits in the queue (`PendingFinishPolicy`)
 - End of audio marks the book finished only within 60 s of the known duration
   (`PlaybackCompletionPolicy`); an early end keeps the position and shows an error.
 - Never auto-resumes on route changes; interruption end resumes only if

@@ -76,6 +76,21 @@ enum PlaybackCompletionPolicy {
     }
 }
 
+/// A finish that waits for the server.
+enum PendingFinishPolicy {
+    /// Finishing moves the server's place to the start. Somebody who has
+    /// listened to the book on another device since keeps theirs, and a book
+    /// finished there in the meantime is finished already. A place at the end of
+    /// the book is this listener's own, whatever the clocks say.
+    static func shouldSend(finishedAt: Date, server: Progress?, knownDuration: TimeInterval?) -> Bool {
+        guard let server, let serverDate = ProgressReconciler.parseServerTimestamp(server.updatedAt),
+              serverDate > finishedAt else { return true }
+        if server.isCompleted { return false }
+        return server.position == 0
+            || PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(server.position), knownDuration: knownDuration)
+    }
+}
+
 // MARK: - Where a seek lands
 
 enum PositionMath {
@@ -163,6 +178,36 @@ enum ProgressReconciler {
     }
 }
 
+enum PlaceRecordPolicy {
+    /// A bigger move than this while paused is a place somebody picked (a
+    /// chapter, the position bar) and not a tap or two on skip.
+    static let pickedPlace = 120
+
+    /// Whether the place is worth saving and sending. A paused player has
+    /// nothing to say: its place was sent when it was paused, and since then
+    /// the listener may have gone on with the book on another device.
+    static func isNews(wasListening: Bool, position: Int, recorded: Int) -> Bool {
+        wasListening || abs(position - recorded) > pickedPlace
+    }
+
+    /// How long a pause has to be before the server is asked for a newer place.
+    static let trustedPause: TimeInterval = 30
+
+    /// `pausedFor` is nil for a book that was loaded without being played.
+    static func shouldAskServer(pausedFor: TimeInterval?, trustedPause: TimeInterval = trustedPause) -> Bool {
+        pausedFor.map { $0 > trustedPause } ?? true
+    }
+}
+
+enum ReplayPolicy {
+    /// Playing a finished book again starts at its beginning: the place may
+    /// still be its end, where there is nothing left to hear.
+    static func startPosition(_ position: Int, completed: Bool, knownDuration: TimeInterval?) -> Int {
+        let atEnd = PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(position), knownDuration: knownDuration)
+        return completed && atEnd ? 0 : position
+    }
+}
+
 // MARK: - Audio session events
 
 enum InterruptionPolicy {
@@ -221,6 +266,11 @@ enum LateProgressPolicy {
         guard abs(target - startedAt) > minimumJump else { return nil }
         guard currentPosition - startedAt <= graceListening else { return nil }
         return target
+    }
+
+    /// Whether playback went on from a place the server agrees with.
+    static func agrees(startedAt: TimeInterval, resolvedServerPosition: Int) -> Bool {
+        abs(TimeInterval(resolvedServerPosition) - startedAt) <= minimumJump
     }
 }
 

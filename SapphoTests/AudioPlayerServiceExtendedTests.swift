@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Sappho
 
@@ -407,5 +408,267 @@ final class UnknownLengthAndNotFinishedTests: XCTestCase {
             XCTFail("Should have thrown")
         } catch {}
         XCTAssertEqual(store.pending(account: account), [42: 35_990])
+    }
+}
+
+// MARK: - Keeping the place across devices
+
+/// A downloaded 60 s MP3 in the real player, and a server that remembers.
+@MainActor
+final class KeepYourPlaceTests: XCTestCase {
+    private let keys = ["lastPlayedAudiobookId", "lastPlayedPosition", "pendingProgressByAccount", "localProgressByAccount", "rewindOnResume"]
+    private let bookId = 9_870_042
+    private let store = ProgressStore()
+    private var authRepo: AuthRepository!
+    private var api: SapphoAPI!
+    private var player: AudioPlayerService!
+    private var account = ""
+    private var file: URL!
+    /// The book as the server answers it; nil is no connection.
+    private var serverBook: String?
+
+    override func setUp() async throws {
+        try await super.setUp()
+        MockURLProtocol.reset()
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        authRepo = AuthRepository()
+        authRepo.clear()
+        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":1,"username":"u","is_admin":0}"#.utf8))
+        authRepo.store(serverURL: URL(string: "http://127.0.0.1:9")!, token: "t", refreshToken: nil, user: user)
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [MockURLProtocol.self]
+        api = SapphoAPI(authRepository: authRepo, session: URLSession(configuration: config))
+        player = AudioPlayerService()
+        player.configure(api: api)
+        account = try XCTUnwrap(api.accountKey)
+
+        // Silence: 2300 frames of 26 ms, 32 kbit/s mono.
+        let frame = Data([0xFF, 0xFB, 0x10, 0xC4]) + Data(count: 100)
+        let downloads = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Downloads", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        file = downloads.appendingPathComponent("\(bookId).m4b")
+        try Data((0..<2300).flatMap { _ in frame }).write(to: file)
+
+        let path = "/api/audiobooks/\(bookId)"
+        MockURLProtocol.requestHandler = { [unowned self] request in
+            guard let book = self.serverBook else { throw URLError(.notConnectedToInternet) }
+            let body = request.url!.path == path ? book : request.url!.path.hasSuffix("chapters") ? "[]" : "{}"
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+    }
+
+    override func tearDown() async throws {
+        player.stop(syncProgress: false)
+        player = nil
+        authRepo.clear()
+        MockURLProtocol.reset()
+        try? FileManager.default.removeItem(at: file)
+        keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
+        try await super.tearDown()
+    }
+
+    private func bookJSON(_ position: Int, completed: Int = 0, secondsAgo: TimeInterval) -> String {
+        let stamp = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-secondsAgo))
+        return #"{"id":\#(bookId),"title":"Book","duration":60,"progress":{"position":\#(position),"completed":\#(completed),"updated_at":"\#(stamp)"}}"#
+    }
+
+    private func book(_ json: String) throws -> Audiobook {
+        try JSONDecoder().decode(Audiobook.self, from: Data(json.utf8))
+    }
+
+    /// The positions sent, as "position completed replay".
+    private var sent: [String] {
+        MockURLProtocol.capturedRequests.filter { $0.httpMethod == "POST" }.map { request in
+            var data = request.httpBody ?? Data()
+            if data.isEmpty, let stream = request.httpBodyStream {
+                stream.open()
+                defer { stream.close() }
+                var buffer = [UInt8](repeating: 0, count: 1024)
+                while case let count = stream.read(&buffer, maxLength: buffer.count), count > 0 { data.append(buffer, count: count) }
+            }
+            let body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+            return "\(body["position"] ?? "-") \(body["completed"] ?? "-") \(body["isReplay"] as? Bool ?? false)"
+        }
+    }
+
+    private func wait(_ what: String, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !done() {
+            guard Date() < deadline else { return XCTFail("not in time: \(what)") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    private func settle() async throws { try await Task.sleep(for: .milliseconds(300)) }
+
+    private func disconnectHeadphones() {
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil, userInfo: [
+            AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+        ])
+    }
+
+    private func beginCall() {
+        NotificationCenter.default.post(name: AVAudioSession.interruptionNotification, object: nil, userInfo: [
+            AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue
+        ])
+    }
+
+    /// Loaded at 1:00:00 and paused, as the server knows it.
+    private func loadPaused() async throws {
+        UserDefaults.standard.set(bookId, forKey: "lastPlayedAudiobookId")
+        serverBook = bookJSON(3600, secondsAgo: 600).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
+        await player.restoreLastPlayed()
+        XCTAssertEqual(player.position, 3600)
+    }
+
+    func testAPausedPlayerStaysQuiet() async throws {
+        try await loadPaused()
+        disconnectHeadphones()
+        beginCall()
+        player.pause()
+        player.stop()
+        try await settle()
+        XCTAssertEqual(sent, [])
+        XCTAssertNil(store.localProgress(account: account, audiobookId: bookId), "nor is the old place the newest one here")
+    }
+
+    func testHeadphonesPulledOutWhilePlayingSendThePlaceOnce() async throws {
+        try await loadPaused()
+        player.isPlaying = true
+        disconnectHeadphones()
+        beginCall()
+        try await wait("the position") { !sent.isEmpty }
+        player.stop()
+        try await settle()
+        XCTAssertEqual(sent, ["3600 0 false"])
+    }
+
+    func testAChapterPickedWhilePausedIsKept() async throws {
+        try await loadPaused()
+        await player.seek(to: 3585)
+        await player.seek(to: 7200)
+        try await settle()
+        XCTAssertEqual(sent, ["7200 0 false"])
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 7200)
+    }
+
+    func testADownloadedMP3Plays() async throws {
+        serverBook = bookJSON(0, secondsAgo: 600)
+        await player.play(audiobook: try book(serverBook!), startPosition: 10)
+        XCTAssertEqual(player.streamMode, .localFile)
+        try await wait("playback") { player.position > 10.5 }
+        XCTAssertNil(player.playbackError)
+        XCTAssertTrue(player.isPlaying)
+    }
+
+    func testPlayAfterAPauseGoesOnWhereAnotherDeviceStopped() async throws {
+        serverBook = bookJSON(5, secondsAgo: 600)
+        await player.play(audiobook: try book(serverBook!))
+        player.pause()
+        try await settle()
+        MockURLProtocol.capturedRequests = []
+        player.trustedPause = 0
+
+        serverBook = bookJSON(40, secondsAgo: -60)
+        player.resume()
+        try await wait("the newer place") { player.position >= 40 }
+        player.pause()
+        try await wait("the position") { !sent.isEmpty }
+        XCTAssertEqual(sent.filter { !$0.hasPrefix("4") }, [], "the old place is not sent")
+    }
+
+    /// Without an answer from the server the place may be an old one.
+    func testAPlaceTheServerHasNotConfirmedOnlyMovesForward() async throws {
+        serverBook = nil
+        await player.play(audiobook: try book(bookJSON(5, secondsAgo: 600)))
+        player.pause()
+        try await wait("the position") { !sent.isEmpty }
+        XCTAssertTrue(sent.allSatisfy { $0.hasSuffix("true") }, "\(sent)")
+    }
+
+    func testClearedProgressStaysCleared() async throws {
+        try await loadPaused()
+        let stale = try book(serverBook!)
+        store.saveLocal(account: account, audiobookId: bookId, position: 3600)
+        store.savePending(account: account, audiobookId: bookId, position: 3600)
+        serverBook = #"{"id":\#(bookId),"title":"Book","duration":36000,"progress":null}"#
+
+        try await player.clearProgress(audiobookId: bookId)
+
+        XCTAssertEqual(player.position, 0)
+        XCTAssertEqual(store.pending(account: account), [:])
+        player.stop()
+        try await settle()
+        XCTAssertEqual(sent, [])
+
+        // Also from a copy of the book that was fetched before.
+        for copy in [try book(serverBook!), stale] {
+            await player.play(audiobook: copy)
+            XCTAssertLessThan(player.position, 3)
+            player.stop(syncProgress: false)
+        }
+    }
+
+    func testAFailedClearKeepsTheProgress() async throws {
+        try await loadPaused()
+        store.savePending(account: account, audiobookId: bookId, position: 3600)
+        serverBook = nil
+        do {
+            try await player.clearProgress(audiobookId: bookId)
+            XCTFail("Should have thrown")
+        } catch {}
+        XCTAssertEqual(player.position, 3600)
+        XCTAssertEqual(store.pending(account: account), [bookId: 3600])
+    }
+
+    func testAFinishedBookStartsOver() async throws {
+        serverBook = bookJSON(50, secondsAgo: 600)
+        let copy = try book(serverBook!)
+        await player.play(audiobook: copy)
+        player.position = 59.9
+        player.handlePlaybackEnd()
+        XCTAssertEqual(player.position, 0)
+        try await wait("the finish") { !sent.isEmpty }
+
+        player.stop()
+        try await settle()
+        XCTAssertEqual(sent, ["0 1 false"], "the end is not sent as a place")
+        XCTAssertEqual(store.pending(account: account), [:])
+
+        await player.play(audiobook: copy)
+        XCTAssertLessThan(player.position, 3)
+    }
+
+    func testABookLeftAtItsEndStartsOver() async throws {
+        serverBook = bookJSON(59, completed: 1, secondsAgo: 600)
+        await player.play(audiobook: try book(serverBook!))
+        await player.refreshAfterImmediateStart(audiobookId: bookId, timeout: 5)
+        XCTAssertLessThan(player.position, 5)
+    }
+
+    func testABookFinishedOfflineIsRecordedLater() async throws {
+        try await loadPaused()
+        serverBook = nil
+        player.position = 35_999
+        player.isPlaying = true
+        player.handlePlaybackEnd()
+        try await wait("the attempt") { !sent.isEmpty }
+        try await settle()
+        XCTAssertNotNil(store.pendingFinish(account: account, audiobookId: bookId))
+
+        MockURLProtocol.capturedRequests = []
+        serverBook = bookJSON(35_000, secondsAgo: 600)
+        player.syncPendingProgress()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        XCTAssertEqual(sent, ["0 1 false"])
+    }
+
+    func testAFinishFromBeforeDoesNotUndoListeningElsewhere() async throws {
+        store.savePendingFinish(account: account, audiobookId: bookId, at: Date().addingTimeInterval(-3600))
+        serverBook = bookJSON(1200, secondsAgo: 60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
+        player.syncPendingProgress()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        XCTAssertEqual(sent, [])
     }
 }

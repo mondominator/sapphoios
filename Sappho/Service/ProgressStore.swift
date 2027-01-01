@@ -42,9 +42,24 @@ final class ProgressStore {
         return result
     }
 
+    /// When a book was finished, if the server has not been told yet.
+    func pendingFinish(account: String, audiobookId: Int) -> Date? {
+        pendingTable[account]?[String(audiobookId)]?.finishedAt.map(Date.init(timeIntervalSince1970:))
+    }
+
+    /// The book was heard to its end. Takes the place of a waiting position.
+    func savePendingFinish(account: String, audiobookId: Int, at date: Date = Date()) {
+        var table = pendingTable
+        let time = date.timeIntervalSince1970
+        table[account, default: [:]][String(audiobookId)] = Entry(position: 0, updatedAt: time, finishedAt: time)
+        pendingTable = table
+    }
+
     func savePending(account: String, audiobookId: Int, position: Int, at date: Date = Date()) {
         var table = pendingTable
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970)
+        // Listening again does not undo a finish that still waits.
+        let finishedAt = table[account]?[String(audiobookId)]?.finishedAt
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970, finishedAt: finishedAt)
         pendingTable = table
     }
 
@@ -83,6 +98,8 @@ final class ProgressStore {
     private struct Entry: Codable {
         let position: Int
         let updatedAt: TimeInterval
+        /// Only in the queue, and missing in what older versions saved.
+        var finishedAt: TimeInterval?
     }
 
     private typealias Table = [String: [String: Entry]]
