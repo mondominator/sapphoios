@@ -1062,7 +1062,14 @@ class AudioPlayerService: NSObject {
             // Skipped or picked a place meanwhile.
         } else if fetchedFromServer {
             let claim = savedClaim(on: audiobookId, untimed: untimedPlace(of: audiobookId))
-            let place = PlacePolicy.place(claim, server: audiobook.progress, knownDuration: knownDuration(of: audiobook))
+            // A finish that the server still has to hear of counts over its place.
+            let isFinished = api.accountKey.map {
+                progressStore.pendingFinish(account: $0, audiobookId: audiobookId) != nil && PendingFinishPolicy.shouldSend(
+                    known: claim.known, server: audiobook.progress, knownDuration: knownDuration(of: audiobook)
+                )
+            } ?? false
+            let place = isFinished ? claim.here ?? 0
+                : PlacePolicy.place(claim, server: audiobook.progress, knownDuration: knownDuration(of: audiobook))
             position = TimeInterval(startingPoint(place, of: audiobook))
             if place != claim.here {
                 // What still waits here is over.
@@ -1339,6 +1346,8 @@ class AudioPlayerService: NSObject {
         // Logged out (or switched account) meanwhile, or sent already.
         guard api.isSignedIn, api.accountKey == account,
               let position = progressStore.pending(account: account)[audiobookId] else { return }
+        let changes = placeChanges
+        let placeBefore = self.place
         do {
             try await briefly(api, account: account) {
                 try await self.sendPendingFinish(of: audiobookId, account: account, api: api)
@@ -1359,7 +1368,7 @@ class AudioPlayerService: NSObject {
                     self.progressStore.serverHas(position, account: account, audiobookId: audiobookId)
                 } else if self.currentAudiobook?.id != audiobookId {
                     self.keep(place, of: audiobookId, account: account, server: book.progress)
-                } else if !isUnsent, !self.isPlaying {
+                } else if !isUnsent, !self.isPlaying, self.placeChanges == changes, self.place == placeBefore {
                     await self.takeOver(place, server: book.progress)
                 }
             }
