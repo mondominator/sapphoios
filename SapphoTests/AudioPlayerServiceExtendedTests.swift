@@ -424,6 +424,7 @@ final class KeepYourPlaceTests: XCTestCase {
     private var api: SapphoAPI!
     private var player: AudioPlayerService!
     private var account = ""
+    private static var lastUser = 0
     private var file: URL!
     /// The book as the server answers it; nil is no connection.
     private var serverBook: String?
@@ -434,7 +435,10 @@ final class KeepYourPlaceTests: XCTestCase {
         keys.forEach { UserDefaults.standard.removeObject(forKey: $0) }
         authRepo = AuthRepository()
         authRepo.clear()
-        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":1,"username":"u","is_admin":0}"#.utf8))
+        // Somebody else each time: a request still on its way when a test ends
+        // must not put a place in the next one's queue.
+        Self.lastUser += 1
+        let user = try JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":\#(Self.lastUser),"username":"u","is_admin":0}"#.utf8))
         authRepo.store(serverURL: URL(string: "http://127.0.0.1:9")!, token: "t", refreshToken: nil, user: user)
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [MockURLProtocol.self]
@@ -1082,19 +1086,31 @@ final class KeepYourPlaceTests: XCTestCase {
         try await wait("the place") { !sent.isEmpty }
         try await settle()
         XCTAssertGreaterThanOrEqual(player.position, 30)
-        XCTAssertTrue(sent[0].hasPrefix("3"), sent[0])
+        XCTAssertEqual(sent.first?.hasPrefix("3"), true, "\(sent)")
     }
 
     func testTheLastBitOfListeningGivesWayToAnotherDevice() async throws {
-        UserDefaults.standard.set(bookId, forKey: "lastPlayedAudiobookId")
-        store.serverHas(1000, account: account, audiobookId: bookId)
-        store.saveLocal(account: account, audiobookId: bookId, position: 1017)
-        serverBook = longBook(900)
-        await player.restoreLastPlayed()
-        try await wait("the queue") { store.pending(account: account).isEmpty }
-        try await settle()
-        XCTAssertEqual(sent, [])
-        XCTAssertEqual(player.position, 900)
-        XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 900)
+        // The restore and the queue both ask for the book: either may hear first.
+        for late in 1...2 {
+            player.stop(syncProgress: false)
+            player = AudioPlayerService()
+            player.configure(api: api)
+            UserDefaults.standard.set(bookId, forKey: "lastPlayedAudiobookId")
+            store.serverHas(1000, account: account, audiobookId: bookId)
+            store.saveLocal(account: account, audiobookId: bookId, position: 1017)
+            serverBook = longBook(900)
+            let asked = OSAllocatedUnfairLock(initialState: 0)
+            MockURLProtocol.delay = { [bookId] request in
+                guard request.url!.path.hasSuffix("audiobooks/\(bookId)") else { return 0 }
+                let number = asked.withLock { $0 += 1; return $0 }
+                return number == late ? 0.5 : 0
+            }
+            await player.restoreLastPlayed()
+            try await Task.sleep(for: .seconds(1))
+            XCTAssertEqual(store.pending(account: account), [:])
+            XCTAssertEqual(sent, [])
+            XCTAssertEqual(player.position, 900)
+            XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 900)
+        }
     }
 }

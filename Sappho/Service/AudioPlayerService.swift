@@ -1064,7 +1064,13 @@ class AudioPlayerService: NSObject {
             let claim = savedClaim(on: audiobookId, untimed: untimedPlace(of: audiobookId))
             let place = PlacePolicy.place(claim, server: audiobook.progress, knownDuration: knownDuration(of: audiobook))
             position = TimeInterval(startingPoint(place, of: audiobook))
-            if place != claim.here { keep(server: audiobook.progress) }
+            if place != claim.here {
+                // What still waits here is over.
+                if claim.here != nil, let account = api.accountKey {
+                    progressStore.removePending(account: account, audiobookId: audiobookId)
+                }
+                keep(server: audiobook.progress)
+            }
         } else {
             // Cached metadata has no server timestamp; this device's saved
             // position is the best we have.
@@ -1339,6 +1345,8 @@ class AudioPlayerService: NSObject {
                 // 0 is a finish with nothing heard since.
                 guard position > 0 else { return }
                 let book = try await api.getAudiobook(id: audiobookId)
+                // Given up meanwhile for a place from elsewhere, or a newer one waits.
+                guard self.progressStore.pending(account: account)[audiobookId] == position else { return }
                 let server = book.progress?.position ?? 0
                 let known = self.progressStore.knownServerPlace(account: account, audiobookId: audiobookId)
                 let isUnsent = self.progressStore.isUnsent(account: account, audiobookId: audiobookId)
@@ -1386,6 +1394,7 @@ class AudioPlayerService: NSObject {
     private func sendPendingFinish(of audiobookId: Int, account: String, api: SapphoAPI) async throws {
         guard let finishedAt = progressStore.pendingFinish(account: account, audiobookId: audiobookId) else { return }
         let book = try await api.getAudiobook(id: audiobookId)
+        guard progressStore.pendingFinish(account: account, audiobookId: audiobookId) == finishedAt else { return }
         if PendingFinishPolicy.shouldSend(
             known: progressStore.knownServerPlace(account: account, audiobookId: audiobookId),
             server: book.progress,
