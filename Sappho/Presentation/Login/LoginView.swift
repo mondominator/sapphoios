@@ -287,7 +287,7 @@ struct LoginView: View {
             mfaToken = next.mfaToken
         } catch APIError.httpError(statusCode: 400, _, _) where mfaToken != nil {
             code = ""
-            errorMessage = "That code didn't work. Try the next one."
+            errorMessage = "That code didn't work. Check it and try again."
         } catch APIError.httpError(statusCode: 403, _, _) where mfaToken != nil {
             mfaToken = nil
             errorMessage = "That took too long. Please log in again."
