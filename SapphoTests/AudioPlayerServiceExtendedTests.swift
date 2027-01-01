@@ -938,4 +938,28 @@ final class KeepYourPlaceTests: XCTestCase {
         endCall()
         XCTAssertFalse(player.isPlaying)
     }
+
+    /// At an hour in a ten hour book, and the server has `position`.
+    private func longBook(_ position: Int) -> String {
+        bookJSON(position, secondsAgo: -60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
+    }
+
+    func testGoingBackElsewhereCountsAfterListeningWithoutASignal() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        serverBook = nil
+        player.skipForward(seconds: 30)
+        try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
+
+        player.isPlaying = true
+        player.position = 3900
+        serverBook = longBook(1200)
+        NetworkMonitor.shared.onReturn?()
+        try await settle()
+        XCTAssertEqual(player.position, 3900, "not while they are listening")
+
+        player.pause()
+        try await wait("the other place") { player.position == 1200 }
+        XCTAssertEqual(sent, [])
+    }
 }

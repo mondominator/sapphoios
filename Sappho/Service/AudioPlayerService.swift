@@ -609,7 +609,7 @@ class AudioPlayerService: NSObject {
         }
         // Picked another place meanwhile: that one counts.
         guard let question = placeQuestion, changes == placeChanges else { return }
-        switch answer(to: question, position: Int(position), server: fresh) {
+        switch answer(to: question, position: Int(position), isPaused: !isPlaying, server: fresh) {
         case .stay:
             placeQuestion = nil
             if let account = api.accountKey {
@@ -622,9 +622,9 @@ class AudioPlayerService: NSObject {
         }
     }
 
-    private func answer(to question: PlaceQuestion, position: Int, server book: Audiobook) -> PlaceAnswer {
+    private func answer(to question: PlaceQuestion, position: Int, isPaused: Bool, server book: Audiobook) -> PlaceAnswer {
         PlacePolicy.answer(
-            question.claim, startedAt: question.startedAt, position: position,
+            question.claim, startedAt: question.startedAt, position: position, isPaused: isPaused,
             server: book.progress, knownDuration: knownDuration(of: book)
         )
     }
@@ -1229,7 +1229,8 @@ class AudioPlayerService: NSObject {
         var book: Audiobook?
         if let question = save.question, !isConfirmed {
             let fresh = try await api.getAudiobook(id: id)
-            let place = answer(to: question, position: save.position, server: fresh)
+            let isListening = currentAudiobook?.id == id && isPlaying
+            let place = answer(to: question, position: save.position, isPaused: !isListening, server: fresh)
             guard place == .stay else { return (place, fresh) }
             book = fresh
         }
@@ -1296,6 +1297,11 @@ class AudioPlayerService: NSObject {
     /// Listening done on another device since must not be erased by a phone
     /// reconnecting with an hours-old position, so the server is asked first.
     private func sendPending(of audiobookId: Int, account: String, api: SapphoAPI) async {
+        // The place the listener set off from decides, not the one that waits.
+        if currentAudiobook?.id == audiobookId, placeQuestion != nil {
+            await askServer()
+            guard placeQuestion == nil else { return }
+        }
         // Logged out (or switched account) meanwhile, or sent already.
         guard api.isSignedIn, api.accountKey == account,
               let position = progressStore.pending(account: account)[audiobookId] else { return }

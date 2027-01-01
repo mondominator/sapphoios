@@ -360,9 +360,9 @@ final class KeepYourPlacePolicyTests: XCTestCase {
     }
 
     private func answer(
-        _ claim: PlaceClaim, startedAt: Int? = 3600, position: Int = 3600, server: Sappho.Progress?
+        _ claim: PlaceClaim, startedAt: Int? = 3600, position: Int = 3600, isPaused: Bool = false, server: Sappho.Progress?
     ) -> PlaceAnswer {
-        PlacePolicy.answer(claim, startedAt: startedAt, position: position, server: server, knownDuration: 36_000)
+        PlacePolicy.answer(claim, startedAt: startedAt, position: position, isPaused: isPaused, server: server, knownDuration: 36_000)
     }
 
     private let stamp = "2026-10-06 12:00:00"
@@ -402,6 +402,19 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(claim, startedAt: nil, server: try server(5000, at: stamp)), .wait)
         XCTAssertEqual(answer(claim, position: 5001, server: try server(5000, at: stamp)), .stay, "passed it")
         XCTAssertEqual(answer(claim, position: 3660, server: try server(3600, at: stamp)), .stay, "nothing happened there")
+    }
+
+    func testAPlaceFurtherBackElsewhereIsNotOverwritten() throws {
+        let claim = PlaceClaim(here: 5000, known: 5000)
+        for elsewhere in [try server(2000, at: stamp), nil] {
+            XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, server: elsewhere), .wait)
+            XCTAssertEqual(
+                answer(claim, startedAt: 5000, position: 5300, isPaused: true, server: elsewhere), .move(elsewhere?.position ?? 0)
+            )
+        }
+        let passed = try server(5100, at: stamp)
+        XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, server: passed), .stay)
+        XCTAssertEqual(answer(claim, startedAt: 5000, position: 5300, isPaused: true, server: passed), .stay)
     }
 
     func testOnlyListeningEndsAChapter() {

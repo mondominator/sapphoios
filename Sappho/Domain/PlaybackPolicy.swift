@@ -198,7 +198,7 @@ enum PlaceAnswer: Equatable {
     /// The listener went on with the book elsewhere.
     case move(Int)
     /// So they did, but they are listening here by now: the place there stays
-    /// until it has been passed.
+    /// until it has been passed, or they pause.
     case wait
 }
 
@@ -231,26 +231,23 @@ enum PlacePolicy {
     }
 
     /// What to do when the server has answered. `startedAt` is where the
-    /// listener set off, `position` where they are now: only who has just
-    /// started, or is paused there, is moved.
-    static func answer(_ claim: PlaceClaim, startedAt: Int?, position: Int, server: Progress?, knownDuration: TimeInterval?) -> PlaceAnswer {
-        guard let startedAt, TimeInterval(abs(position - startedAt)) <= moment else {
-            return mayOverwrite(position: position, server: server?.position ?? 0, ours: claim.ours) ? .stay : .wait
-        }
+    /// listener set off, `position` where they are now. Somebody who has
+    /// listened for a while is not moved before they pause.
+    static func answer(
+        _ claim: PlaceClaim, startedAt: Int?, position: Int, isPaused: Bool, server: Progress?, knownDuration: TimeInterval?
+    ) -> PlaceAnswer {
+        let mayMove = isPaused || startedAt.map { TimeInterval(abs(position - $0)) <= moment } ?? false
+        if !mayMove, claim.ours.contains(where: { isSame($0, server?.position ?? 0) }) { return .stay }
         let target = ReplayPolicy.startPosition(
             place(claim, server: server, knownDuration: knownDuration),
             completed: server?.isCompleted == true,
             knownDuration: knownDuration
         )
-        if isSame(target, startedAt) { return .stay }
+        if let startedAt, isSame(target, startedAt) { return .stay }
         if let here = claim.here, isSame(target, here) { return .stay }
-        return .move(target)
-    }
-
-    /// Whether `position` may replace what the server has: nothing happened
-    /// elsewhere, or that place has been passed.
-    static func mayOverwrite(position: Int, server: Int, ours: [Int]) -> Bool {
-        server <= position || ours.contains { isSame($0, server) }
+        // That place was ahead, and has been passed.
+        if target > startedAt ?? claim.here ?? 0, target <= position { return .stay }
+        return mayMove ? .move(target) : .wait
     }
 }
 
