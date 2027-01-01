@@ -241,6 +241,16 @@ class AudioPlayerService: NSObject {
                     self.handleItemFailure(error)
                 }
             },
+            item.observe(\.duration, options: [.new]) { [weak self] item, _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.playerItem === item, let audiobook = self.currentAudiobook else { return }
+                    // Only matters for a book the server has no length for.
+                    let length = PositionMath.bookLength(stored: audiobook.duration, item: item.duration.seconds)
+                    guard length > 0, length != self.duration else { return }
+                    self.duration = length
+                    self.updateNowPlayingInfo()
+                }
+            },
             item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] item, _ in
                 let empty = item.isPlaybackBufferEmpty
                 Task { @MainActor [weak self] in
@@ -273,6 +283,11 @@ class AudioPlayerService: NSObject {
                 }
             }
         ]
+    }
+
+    /// Also forgets the length of the book before when this one has none.
+    private func updateDuration(for audiobook: Audiobook) {
+        duration = PositionMath.bookLength(stored: audiobook.duration, item: playerItem?.duration.seconds)
     }
 
     private func stopObservingItem() {
@@ -452,10 +467,7 @@ class AudioPlayerService: NSObject {
             return
         }
 
-        // Get duration
-        if let durationSeconds = audiobook.duration {
-            duration = TimeInterval(durationSeconds)
-        }
+        updateDuration(for: audiobook)
 
         // Say what is playing before waiting on anything. Seeking a stream
         // has to wait for the server (an .m4b with its index at the end of
@@ -575,9 +587,7 @@ class AudioPlayerService: NSObject {
                 // Re-create player without calling stop() to avoid clearing currentAudiobook
                 guard setUpPlayer(for: audiobook) else { return }
 
-                if let durationSeconds = audiobook.duration {
-                    duration = TimeInterval(durationSeconds)
-                }
+                updateDuration(for: audiobook)
                 if savedPosition > 0 {
                     await seek(to: savedPosition)
                 }
@@ -674,7 +684,7 @@ class AudioPlayerService: NSObject {
     }
 
     func skipForward(seconds: TimeInterval = 30) {
-        let newPosition = min(position + seconds, duration)
+        let newPosition = PositionMath.skipForwardTarget(from: position, seconds: seconds, bookLength: duration)
         Task {
             await seek(to: newPosition)
         }
@@ -793,7 +803,7 @@ class AudioPlayerService: NSObject {
             let local = api.accountKey.flatMap { progressStore.localProgress(account: $0, audiobookId: audiobookId) }
             let saved = UserDefaults.standard.integer(forKey: Self.lastPositionKey)
             position = TimeInterval(local?.position ?? max(saved, cached.progress?.position ?? 0))
-            if let dur = cached.duration { duration = TimeInterval(dur) }
+            updateDuration(for: cached)
             updateCurrentChapter()
         }
 
@@ -826,9 +836,7 @@ class AudioPlayerService: NSObject {
             let saved = UserDefaults.standard.integer(forKey: Self.lastPositionKey)
             position = TimeInterval(local?.position ?? max(saved, audiobook.progress?.position ?? 0))
         }
-        if let dur = audiobook.duration {
-            duration = TimeInterval(dur)
-        }
+        updateDuration(for: audiobook)
         updateCurrentChapter()
 
         // Load chapters
@@ -1045,12 +1053,11 @@ class AudioPlayerService: NSObject {
         if showChapterProgress, let chapter = currentChapter {
             // Chapter-scoped progress: the scrubber covers the current chapter
             let chapterStart = chapter.startTime
-            let chapterDuration = chapter.duration ?? (duration - chapterStart)
-            info[MPMediaItemPropertyPlaybackDuration] = chapterDuration
+            info[MPMediaItemPropertyPlaybackDuration] = PositionMath.barLength(chapter: chapter, bookLength: duration)
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = max(0, position - chapterStart)
         } else {
             // Full book progress
-            info[MPMediaItemPropertyPlaybackDuration] = duration
+            info[MPMediaItemPropertyPlaybackDuration] = PositionMath.barLength(chapter: nil, bookLength: duration)
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = position
         }
 
@@ -1151,12 +1158,15 @@ class AudioPlayerService: NSObject {
             let positionTime = event.positionTime
             Task { @MainActor in
                 guard let self = self else { return }
-                if ChapterProgressSetting.isOn(), let chapter = self.currentChapter {
-                    // Scrubber position is chapter-relative; convert to global
-                    await self.seek(to: chapter.startTime + positionTime)
-                } else {
-                    await self.seek(to: positionTime)
-                }
+                // With chapter progress on, the scrubber position is
+                // chapter-relative; convert to global.
+                let chapter = ChapterProgressSetting.isOn() ? self.currentChapter : nil
+                guard let target = PositionMath.seekTarget(
+                    elapsed: positionTime,
+                    start: chapter?.startTime ?? 0,
+                    length: PositionMath.barLength(chapter: chapter, bookLength: self.duration)
+                ) else { return }
+                await self.seek(to: target)
             }
             return .success
         }

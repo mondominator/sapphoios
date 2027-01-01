@@ -17,7 +17,7 @@ struct PlayerView: View {
     @State private var dragOffset: CGFloat = 0
     @State private var isPulsing = false
     @State private var isSeeking = false
-    @State private var seekPosition: TimeInterval = 0
+    @State private var seekFraction: Double = 0
     @State private var gradientPhase: CGFloat = 0
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -265,81 +265,43 @@ struct PlayerView: View {
 
     private var progress: some View {
         VStack(spacing: 8) {
-            if showChapterProgress, let chapter = audioPlayer.currentChapter {
-                // Chapter-scoped progress
-                let chapterStart = chapter.startTime
-                let knownDuration = chapter.duration ?? (audioPlayer.duration - chapterStart)
-                let chapterDuration = max(knownDuration, 1)
-                let chapterPosition = max(0, audioPlayer.position - chapterStart)
-                let progressPercent = isSeeking
-                    ? seekPosition / chapterDuration
-                    : min(1, chapterPosition / chapterDuration)
+            // The current chapter, or the whole book.
+            let chapter = showChapterProgress ? audioPlayer.currentChapter : nil
+            let start = chapter?.startTime ?? 0
+            let length = PositionMath.barLength(chapter: chapter, bookLength: audioPlayer.duration)
+            let elapsed = max(0, audioPlayer.position - start)
 
-                PlayerProgressBar(
-                    progressPercent: progressPercent,
-                    isPlaying: audioPlayer.isPlaying,
-                    gradientPhase: gradientPhase
-                ) { percent in
-                    isSeeking = true
-                    seekPosition = percent * chapterDuration
-                } onSeekEnd: { percent in
-                    let target = chapterStart + percent * chapterDuration
-                    Task { await audioPlayer.seek(to: target) }
-                    isSeeking = false
-                }
-                .playbackPositionAccessibility(
-                    label: "Chapter position",
-                    position: (audioPlayer.steppedPosition ?? audioPlayer.position) - chapterStart,
-                    duration: knownDuration
-                ) { forward in
-                    audioPlayer.stepPosition(forward: forward, start: chapterStart, length: knownDuration)
-                }
-
-                HStack {
-                    Text(formatTime(chapterPosition))
-                        .accessibilityHidden(true)
-                    Spacer()
-                    Text("-" + formatTime(max(0, chapterDuration - chapterPosition)))
-                        .accessibilityHidden(true)
-                }
-                .font(.sapphoSmall)
-                .foregroundColor(.sapphoTextMuted)
-            } else {
-                // Full book progress
-                let progressPercent = isSeeking
-                    ? (audioPlayer.duration > 0 ? seekPosition / audioPlayer.duration : 0)
-                    : (audioPlayer.duration > 0 ? audioPlayer.position / audioPlayer.duration : 0)
-
-                PlayerProgressBar(
-                    progressPercent: progressPercent,
-                    isPlaying: audioPlayer.isPlaying,
-                    gradientPhase: gradientPhase
-                ) { percent in
-                    isSeeking = true
-                    seekPosition = percent * max(audioPlayer.duration, 1)
-                } onSeekEnd: { percent in
-                    let target = percent * max(audioPlayer.duration, 1)
-                    Task { await audioPlayer.seek(to: target) }
-                    isSeeking = false
-                }
-                .playbackPositionAccessibility(
-                    label: "Playback position",
-                    position: audioPlayer.steppedPosition ?? audioPlayer.position,
-                    duration: audioPlayer.duration
-                ) { forward in
-                    audioPlayer.stepPosition(forward: forward, length: audioPlayer.duration)
-                }
-
-                HStack {
-                    Text(formatTime(audioPlayer.position))
-                        .accessibilityHidden(true)
-                    Spacer()
-                    Text("-" + formatTime(audioPlayer.duration - audioPlayer.position))
-                        .accessibilityHidden(true)
-                }
-                .font(.sapphoSmall)
-                .foregroundColor(.sapphoTextMuted)
+            PlayerProgressBar(
+                progressPercent: isSeeking ? seekFraction : PositionMath.fraction(elapsed: elapsed, length: length),
+                isPlaying: audioPlayer.isPlaying,
+                gradientPhase: gradientPhase
+            ) { percent in
+                // While the length is unknown, dragging does nothing.
+                guard length != nil else { return }
+                isSeeking = true
+                seekFraction = percent
+            } onSeekEnd: { percent in
+                isSeeking = false
+                guard let target = PositionMath.seekTarget(fraction: percent, start: start, length: length) else { return }
+                Task { await audioPlayer.seek(to: target) }
             }
+            .playbackPositionAccessibility(
+                label: chapter == nil ? "Playback position" : "Chapter position",
+                position: (audioPlayer.steppedPosition ?? audioPlayer.position) - start,
+                duration: length ?? 0
+            ) { forward in
+                audioPlayer.stepPosition(forward: forward, start: start, length: length ?? 0)
+            }
+
+            HStack {
+                Text(formatTime(elapsed))
+                    .accessibilityHidden(true)
+                Spacer()
+                Text(length.map { "-" + formatTime(max(0, $0 - elapsed)) } ?? "--:--")
+                    .accessibilityHidden(true)
+            }
+            .font(.sapphoSmall)
+            .foregroundColor(.sapphoTextMuted)
         }
         .padding(.horizontal, 20)
         .onAppear {

@@ -293,3 +293,58 @@ final class MustChangePasswordTests: XCTestCase {
         XCTAssertNil(authRepo.accountKey)
     }
 }
+
+// MARK: - Where a seek lands
+
+final class PositionMathTests: XCTestCase {
+
+    private func chapter(start: Double, duration: Double?) -> Chapter {
+        Chapter(id: 1, audiobookId: 1, chapterNumber: 1, startTime: start, duration: duration, title: nil)
+    }
+
+    func testTheServersLengthWinsAndThePlayersFillsIn() {
+        XCTAssertEqual(PositionMath.bookLength(stored: 3600, item: 120), 3600)
+        XCTAssertEqual(PositionMath.bookLength(stored: nil, item: 120), 120)
+        XCTAssertEqual(PositionMath.bookLength(stored: 0, item: 120), 120)
+        for unknown in [nil, TimeInterval.nan, .infinity, 0, -1] {
+            XCTAssertEqual(PositionMath.bookLength(stored: nil, item: unknown), 0)
+        }
+    }
+
+    func testTheBarCoversTheChapterOrTheBook() {
+        XCTAssertEqual(PositionMath.barLength(chapter: nil, bookLength: 3600), 3600)
+        XCTAssertEqual(PositionMath.barLength(chapter: chapter(start: 600, duration: 300), bookLength: 3600), 300)
+        XCTAssertEqual(PositionMath.barLength(chapter: chapter(start: 600, duration: 300), bookLength: 0), 300,
+                       "a chapter knows its length without the book's")
+        XCTAssertEqual(PositionMath.barLength(chapter: chapter(start: 3000, duration: nil), bookLength: 3600), 600)
+    }
+
+    func testTheBarHasNoLengthWhileItIsUnknown() {
+        XCTAssertNil(PositionMath.barLength(chapter: nil, bookLength: 0))
+        XCTAssertNil(PositionMath.barLength(chapter: chapter(start: 3000, duration: nil), bookLength: 0),
+                     "the last chapter: 0 - 3000 is not a length")
+        XCTAssertNil(PositionMath.barLength(chapter: chapter(start: 0, duration: 0), bookLength: 0))
+    }
+
+    func testADragLandsInsideTheBar() {
+        XCTAssertEqual(PositionMath.seekTarget(fraction: 0.5, start: 0, length: 3600), 1800)
+        XCTAssertEqual(PositionMath.seekTarget(fraction: 0.5, start: 600, length: 300), 750)
+        XCTAssertEqual(PositionMath.seekTarget(elapsed: 900, start: 600, length: 300), 900, "not past the bar's end")
+        XCTAssertEqual(PositionMath.fraction(elapsed: 150, length: 300), 0.5)
+    }
+
+    func testADragDoesNothingWhileTheLengthIsUnknown() {
+        XCTAssertNil(PositionMath.seekTarget(fraction: 0.5, start: 0, length: nil))
+        XCTAssertNil(PositionMath.seekTarget(fraction: 0.5, start: 3000, length: nil))
+        XCTAssertNil(PositionMath.seekTarget(elapsed: 90, start: 0, length: nil))
+        XCTAssertEqual(PositionMath.fraction(elapsed: 90, length: nil), 0)
+    }
+
+    func testSkippingForwardNeverGoesBack() {
+        XCTAssertEqual(PositionMath.skipForwardTarget(from: 100, seconds: 30, bookLength: 3600), 130)
+        XCTAssertEqual(PositionMath.skipForwardTarget(from: 3590, seconds: 30, bookLength: 3600), 3600)
+        XCTAssertEqual(PositionMath.skipForwardTarget(from: 100, seconds: 30, bookLength: 0), 130)
+        XCTAssertEqual(PositionMath.skipForwardTarget(from: 3700, seconds: 30, bookLength: 3600), 3700,
+                       "the stored length is shorter than the audio")
+    }
+}
