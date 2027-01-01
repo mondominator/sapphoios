@@ -395,6 +395,15 @@ final class KeepYourPlacePolicyTests: XCTestCase {
         XCTAssertEqual(answer(PlaceClaim(), startedAt: 0, position: 2, server: try server(5000, at: stamp)), .move(5000), "new here")
     }
 
+    func testAnUpdateDoesNotGoBackToTheLastPlaceSent() throws {
+        let updated = PlaceClaim(here: 3600)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3580, at: stamp), knownDuration: 36_000), 3600)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3500, at: stamp), knownDuration: 36_000), 3500)
+        XCTAssertEqual(PlacePolicy.place(updated, server: try server(3620, at: stamp), knownDuration: 36_000), 3620)
+        let known = PlaceClaim(here: 3600, known: 3600)
+        XCTAssertEqual(PlacePolicy.place(known, server: try server(3580, at: stamp), knownDuration: 36_000), 3580)
+    }
+
     func testWhoIsListeningIsNotMoved() throws {
         let claim = PlaceClaim(here: 3600, known: 3600)
         XCTAssertEqual(answer(claim, position: 3610, server: try server(5000, at: stamp)), .move(5000))

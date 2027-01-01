@@ -210,6 +210,8 @@ enum PlacePolicy {
     static let trustedPause: TimeInterval = 30
     /// Who has listened for longer than this is not moved any more.
     static let moment: TimeInterval = 15
+    /// Playing, this device's place is this much ahead of the last one sent.
+    static let unsentListening = 30
     /// The server ignores places before this.
     static let firstSavedPlace = 5
 
@@ -220,6 +222,8 @@ enum PlacePolicy {
         let serverPlace = server?.position ?? 0
         guard let here = claim.here else { return serverPlace }
         if claim.ours.contains(where: { isSame($0, serverPlace) }) { return here }
+        // From a version that did not remember what the server had.
+        if claim.known == nil, server != nil, (0...unsentListening).contains(here - serverPlace) { return here }
         // Finished elsewhere since. Nothing is further than that.
         if let server, server.isCompleted, claim.known != nil,
            serverPlace == 0 || PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(serverPlace), knownDuration: knownDuration) {
