@@ -372,9 +372,7 @@ final class ModelsTests: XCTestCase {
                 "username": "testuser",
                 "is_admin": 0
             },
-            "must_change_password": false,
-            "mfa_required": true,
-            "mfa_token": "mfa-xyz"
+            "must_change_password": false
         }
         """.data(using: .utf8)!
 
@@ -385,8 +383,6 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(response.user.username, "testuser")
         XCTAssertFalse(response.user.isAdminUser)
         XCTAssertEqual(response.mustChangePassword, false)
-        XCTAssertEqual(response.mfaRequired, true)
-        XCTAssertEqual(response.mfaToken, "mfa-xyz")
     }
 
     func testAuthResponseDecodesWithoutOptionalFields() throws {
@@ -406,8 +402,6 @@ final class ModelsTests: XCTestCase {
         XCTAssertEqual(response.token, "token123")
         XCTAssertTrue(response.user.isAdminUser)
         XCTAssertNil(response.mustChangePassword)
-        XCTAssertNil(response.mfaRequired)
-        XCTAssertNil(response.mfaToken)
     }
 
     // MARK: - User Decoding

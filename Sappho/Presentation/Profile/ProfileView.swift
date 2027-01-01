@@ -101,7 +101,7 @@ struct ProfileView: View {
                         // and this account's queue is dropped before the next
                         // login can replay it.
                         await audioPlayer.prepareForLogout()
-                        authRepository.clear()
+                        api?.signOut()
                     }
                 }
             } message: {
@@ -810,6 +810,7 @@ struct ProfileView: View {
 
 // MARK: - Settings View
 struct SettingsView: View {
+    @Environment(AudioPlayerService.self) private var audioPlayer
     @AppStorage("skipForwardSeconds") private var skipForwardSeconds = 30
     @AppStorage("skipBackwardSeconds") private var skipBackwardSeconds = 15
     @AppStorage("rewindOnResume") private var rewindOnResume = 0
@@ -856,6 +857,8 @@ struct SettingsView: View {
 
             PhoneNotificationsSection()
         }
+        .onChange(of: skipForwardSeconds) { audioPlayer.updateSkipIntervals() }
+        .onChange(of: skipBackwardSeconds) { audioPlayer.updateSkipIntervals() }
         .scrollContentBackground(.hidden)
         .background(Color.sapphoBackground)
         .contentMargins(.bottom, 100)

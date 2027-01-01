@@ -1042,26 +1042,17 @@ class AudioPlayerService: NSObject {
         }
     }
 
-    /// Send the current position and wait for it (bounded), for logout: the
-    /// request has to go out while the session still exists.
-    private func syncProgressNow(wasListening: Bool, timeout: TimeInterval = 5) async {
+    /// Send the current position and wait for it, for logout: the request has
+    /// to go out while the session still exists.
+    private func syncProgressNow(wasListening: Bool) async {
         guard let audiobook = currentAudiobook, let api = api, let account = api.accountKey else { return }
         let pos = Int(position)
         // A place that still waits is an older one, like the rest of the queue.
         let isNews = PlaceRecordPolicy.isNews(wasListening: wasListening, position: pos, recorded: lastSyncPosition)
         guard isNews || progressStore.pending(account: account)[audiobook.id] != nil else { return }
         let isReplay = isPlaceUnconfirmed || !isNews
-        await withTaskGroup(of: Void.self) { group in
-            group.addTask {
-                try? await self.sendPendingFinish(of: audiobook.id, account: account, api: api)
-                try? await api.updateProgress(audiobookId: audiobook.id, position: pos, state: "stopped", isReplay: isReplay)
-            }
-            group.addTask {
-                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
-            }
-            await group.next()
-            group.cancelAll()
-        }
+        try? await sendPendingFinish(of: audiobook.id, account: account, api: api)
+        try? await api.updateProgress(audiobookId: audiobook.id, position: pos, state: "stopped", isReplay: isReplay)
     }
 
     // MARK: - Pending Sync Queue
@@ -1074,15 +1065,16 @@ class AudioPlayerService: NSObject {
     /// be erased by a phone reconnecting with an hours-old position.
     /// Entries are synced sequentially in a single task so the queue's
     /// read-modify-write updates never interleave and resurrect removed entries.
-    func syncPendingProgress() {
-        guard let api = api, let account = api.accountKey else { return }
+    @discardableResult
+    func syncPendingProgress(except skippedId: Int? = nil) -> Task<Void, Never>? {
+        guard let api = api, let account = api.accountKey else { return nil }
         progressStore.migrateLegacyPending(to: account)
         let pending = progressStore.pending(account: account)
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty else { return nil }
         let store = progressStore
 
-        Task {
-            for (audiobookId, position) in pending {
+        return Task {
+            for (audiobookId, position) in pending where audiobookId != skippedId {
                 // Logged out (or switched account) mid-flush: stop.
                 guard api.isSignedIn, api.accountKey == account else { return }
                 do {
@@ -1143,13 +1135,24 @@ class AudioPlayerService: NSObject {
     }
 
     /// "Mark Finished" in the menu. Somebody listening to it right now goes on.
+    /// Without a connection it waits for the server, like a book heard to its end.
     func markFinished(audiobookId: Int) async throws {
         guard let api else { throw APIError.notAuthenticated }
         let account = api.accountKey
         await lastSync?.value
-        try await api.markFinished(audiobookId: audiobookId)
-        if currentAudiobook?.id == audiobookId, isPlaying { return }
-        await startOver(audiobookId: audiobookId, account: account, completed: 1)
+        let pickedAt = Date()
+        var waits = false
+        do {
+            try await api.markFinished(audiobookId: audiobookId)
+        } catch APIError.networkError where account != nil {
+            waits = true
+        }
+        if currentAudiobook?.id != audiobookId || !isPlaying {
+            await startOver(audiobookId: audiobookId, account: account, completed: 1)
+        }
+        if waits, let account {
+            progressStore.savePendingFinish(account: account, audiobookId: audiobookId, at: pickedAt)
+        }
     }
 
     /// This device's place in a book is its beginning, from now on: newer than
@@ -1201,9 +1204,14 @@ class AudioPlayerService: NSObject {
     /// saved progress so nothing replays into the next account.
     func prepareForLogout() async {
         let wasListening = isPlaying
+        let loadedId = currentAudiobook?.id
         player?.pause()
         isPlaying = false
-        await syncProgressNow(wasListening: wasListening)
+        // What still waits for the server is tried once more, in the same time.
+        try? await Deadline.run(seconds: 5) {
+            await self.syncProgressNow(wasListening: wasListening)
+            await self.syncPendingProgress(except: loadedId)?.value
+        }
         let account = api?.accountKey
         stop(syncProgress: false)
         if let account {
@@ -1329,9 +1337,7 @@ class AudioPlayerService: NSObject {
             return .success
         }
 
-        let skipForward = UserDefaults.standard.integer(forKey: "skipForwardSeconds")
-        let skipBackward = UserDefaults.standard.integer(forKey: "skipBackwardSeconds")
-        commandCenter.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForward > 0 ? skipForward : 30)]
+        updateSkipIntervals()
         commandCenter.skipForwardCommand.addTarget { [weak self] _ in
             let seconds = UserDefaults.standard.integer(forKey: "skipForwardSeconds")
             Task { @MainActor in
@@ -1340,7 +1346,6 @@ class AudioPlayerService: NSObject {
             return .success
         }
 
-        commandCenter.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBackward > 0 ? skipBackward : 15)]
         commandCenter.skipBackwardCommand.addTarget { [weak self] _ in
             let seconds = UserDefaults.standard.integer(forKey: "skipBackwardSeconds")
             Task { @MainActor in
@@ -1366,6 +1371,15 @@ class AudioPlayerService: NSObject {
             }
             return .success
         }
+    }
+
+    /// The skip lengths on the lock screen and in the car.
+    func updateSkipIntervals() {
+        let commandCenter = MPRemoteCommandCenter.shared()
+        let skipForward = UserDefaults.standard.integer(forKey: "skipForwardSeconds")
+        let skipBackward = UserDefaults.standard.integer(forKey: "skipBackwardSeconds")
+        commandCenter.skipForwardCommand.preferredIntervals = [NSNumber(value: skipForward > 0 ? skipForward : 30)]
+        commandCenter.skipBackwardCommand.preferredIntervals = [NSNumber(value: skipBackward > 0 ? skipBackward : 15)]
     }
 
     // MARK: - Interruption Handling

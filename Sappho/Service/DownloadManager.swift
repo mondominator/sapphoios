@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CryptoKit
 
 enum DownloadState: Equatable {
     case notDownloaded
@@ -67,7 +68,8 @@ struct DownloadedBookMeta: Codable {
     }
 
     func toAudiobook() -> Audiobook {
-        let progress: Progress? = if let pos = lastPosition, pos > 0 {
+        // A finished book is back at 0.
+        let progress: Progress? = if let pos = lastPosition, pos > 0 || completed == 1 {
             Progress(position: pos, completed: completed ?? 0)
         } else {
             nil
@@ -141,30 +143,37 @@ class DownloadManager: NSObject {
     /// It used to live in memory only, so such books were saved without
     /// metadata and never appeared in the offline list.
     private var pendingMeta: [Int: DownloadedBookMeta] = [:]
-    /// Resume data captured when a download is cancelled, keyed by audiobook id.
-    /// Consumed by the next download(audiobook:) call for the same book so the
-    /// transfer picks up where it left off instead of restarting.
-    private var resumeDataByBook: [Int: Data] = [:]
+    /// Resume data captured when a download is cancelled or breaks off, keyed by
+    /// audiobook id. Consumed by the next download(audiobook:) call for the same
+    /// book so the transfer picks up where it left off instead of restarting.
+    private(set) var resumeDataByBook: [Int: Data] = [:]
     private var api: SapphoAPI?
+    /// Whose downloads these are. The files of everybody else stay where they
+    /// are, unseen, until that person signs in again.
+    private var account: String?
+    /// Whether files and tasks that name no account are this account's.
+    private var ownsOldDownloads = true
     private var _session: URLSession?
+    @ObservationIgnored private let sessionConfiguration: () -> URLSessionConfiguration
 
     private var session: URLSession {
         if let existing = _session {
             return existing
         }
-        let config = URLSessionConfiguration.background(withIdentifier: Self.sessionIdentifier)
-        config.isDiscretionary = false
-        config.sessionSendsLaunchEvents = true
-        let newSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        // On the main thread, where the account changes.
+        let newSession = URLSession(configuration: sessionConfiguration(), delegate: self, delegateQueue: .main)
         _session = newSession
         return newSession
     }
 
-    /// Downloads directory, created (and excluded from backup) exactly once.
-    /// Stored rather than computed because this is on hot paths — localURL(for:)
-    /// runs twice per play() — and the old computed var hit the file system with
-    /// createDirectory + setResourceValues on every access.
-    private let downloadsDirectory: URL = {
+    /// Holds a folder for each account, and the files of versions that kept no
+    /// account with a download. Created (and excluded from backup) once.
+    @ObservationIgnored private let root: URL
+    /// The folder of `account`; `root` when nobody is signed in. Stored because
+    /// this is on hot paths: localURL(for:) runs twice per play().
+    @ObservationIgnored private var downloadsDirectory: URL
+
+    private static func makeRoot() -> URL {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
         var downloads = appSupport.appendingPathComponent("Downloads", isDirectory: true)
 
@@ -177,7 +186,14 @@ class DownloadManager: NSObject {
         try? downloads.setResourceValues(values)
 
         return downloads
-    }()
+    }
+
+    private static func backgroundConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.background(withIdentifier: sessionIdentifier)
+        config.isDiscretionary = false
+        config.sessionSendsLaunchEvents = true
+        return config
+    }
 
     private var metadataURL: URL {
         downloadsDirectory.appendingPathComponent("metadata.json")
@@ -187,7 +203,12 @@ class DownloadManager: NSObject {
         downloadsDirectory.appendingPathComponent("pending.json")
     }
 
-    override init() {
+    /// The parameters are for tests.
+    init(root: URL? = nil, configuration: (() -> URLSessionConfiguration)? = nil) {
+        let root = root ?? Self.makeRoot()
+        self.root = root
+        downloadsDirectory = root
+        sessionConfiguration = configuration ?? Self.backgroundConfiguration
         super.init()
         loadMetadata()
         loadDownloadedFiles()
@@ -195,14 +216,85 @@ class DownloadManager: NSObject {
 
     func configure(api: SapphoAPI) {
         self.api = api
-        // A request with the token of whoever cancelled it is not for the next person.
-        var account = api.accountKey
+        recordOwnerOfOldDownloads(api.accountKey)
+        showDownloads(of: api.accountKey)
         api.onSignInChange { [weak self, weak api] in
-            guard api?.accountKey != account else { return }
-            account = api?.accountKey
-            self?.resumeDataByBook.removeAll()
+            guard let self, api?.accountKey != self.account else { return }
+            self.showDownloads(of: api?.accountKey)
         }
         reattachSession()
+    }
+
+    /// Show the downloads of this account and no others. What is still being
+    /// downloaded for the account before ends: it was asked for with its sign-in.
+    private func showDownloads(of account: String?) {
+        downloadTasks.values.forEach { $0.cancel() }
+        downloadTasks.removeAll()
+        resumeDataByBook.removeAll()
+        downloads.removeAll()
+
+        self.account = account
+        downloadsDirectory = root
+        let folder = Self.folderName(of: account)
+        ownsOldDownloads = (try? String(contentsOf: ownerURL, encoding: .utf8)) == folder
+        if account != nil {
+            downloadsDirectory = root.appendingPathComponent(folder, isDirectory: true)
+            try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
+        }
+        loadMetadata()
+        if account != nil, ownsOldDownloads { adoptOldDownloads() }
+        loadDownloadedFiles()
+    }
+
+    /// The key contains the server's address, which makes no file name. Empty
+    /// for nobody.
+    private static func folderName(of account: String?) -> String {
+        guard let account else { return "" }
+        return SHA256.hash(data: Data(account.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private var ownerURL: URL { root.appendingPathComponent("owner") }
+
+    /// Versions before this one kept no account with a download. Those belong
+    /// to the account known when this version first runs, signed in or expired.
+    /// Without one they stay where they are, and nobody else gets them.
+    private func recordOwnerOfOldDownloads(_ account: String?) {
+        guard !FileManager.default.fileExists(atPath: ownerURL.path) else { return }
+        try? Data(Self.folderName(of: account).utf8).write(to: ownerURL, options: .atomic)
+    }
+
+    private func adoptOldDownloads() {
+        let fileManager = FileManager.default
+        let books = Self.books(in: root)
+        let metadata = root.appendingPathComponent(metadataURL.lastPathComponent)
+        let pending = root.appendingPathComponent(pendingMetadataURL.lastPathComponent)
+        guard !books.isEmpty || fileManager.fileExists(atPath: metadata.path)
+                || fileManager.fileExists(atPath: pending.path) else { return }
+
+        // The lists first: if the app is killed halfway, the next start goes on.
+        cachedMeta.merge(Self.readMetadata(at: metadata)) { own, _ in own }
+        pendingMeta.merge(Self.readMetadata(at: pending)) { own, _ in own }
+        saveMetadata()
+        savePendingMetadata()
+        guard Self.readMetadata(at: metadataURL).count == cachedMeta.count else { return } // no space
+        for (id, file) in books {
+            if localURL(for: id) != nil {
+                try? fileManager.removeItem(at: file)
+            } else {
+                try? fileManager.moveItem(at: file, to: downloadsDirectory.appendingPathComponent(file.lastPathComponent))
+            }
+        }
+        try? fileManager.removeItem(at: metadata)
+        try? fileManager.removeItem(at: pending)
+    }
+
+    /// The book of a task, or nil when it was started for somebody who is not
+    /// signed in any more.
+    private func bookId(of task: URLSessionTask) -> Int? {
+        let parts = (task.taskDescription ?? "").split(separator: "|", maxSplits: 1)
+        guard let id = parts.first.flatMap({ Int($0) }),
+              parts.count == 1 ? ownsOldDownloads : String(parts[1]) == account else { return nil }
+        return id
     }
 
     /// Recreate the background session at launch (and when iOS relaunches us
@@ -216,7 +308,10 @@ class DownloadManager: NSObject {
             DispatchQueue.main.async {
                 guard let self else { return }
                 for case let task as URLSessionDownloadTask in tasks {
-                    guard let idString = task.taskDescription, let id = Int(idString) else { continue }
+                    guard let id = self.bookId(of: task) else {
+                        task.cancel()
+                        continue
+                    }
                     guard task.state == .running || task.state == .suspended else { continue }
                     self.downloadTasks[id] = task
                     if case .downloaded = self.downloads[id] { continue }
@@ -241,10 +336,13 @@ class DownloadManager: NSObject {
         savePendingMetadata()
         downloads[audiobook.id] = .downloading(progress: 0)
 
+        let account = self.account
         Task { @MainActor in
-            do {
-                self.startTask(for: audiobook.id, request: try await api.downloadRequest(for: audiobook.id))
-            } catch {
+            let request = try? await api.downloadRequest(for: audiobook.id)
+            guard self.account == account else { return }
+            if let request {
+                self.startTask(for: audiobook.id, request: request)
+            } else {
                 self.removePendingMeta(audiobook.id)
                 self.downloads[audiobook.id] = .notDownloaded
             }
@@ -264,7 +362,7 @@ class DownloadManager: NSObject {
         } else {
             task = session.downloadTask(with: request)
         }
-        task.taskDescription = String(audiobookId)
+        task.taskDescription = [String(audiobookId), account].compactMap { $0 }.joined(separator: "|")
         downloadTasks[audiobookId] = task
         task.resume()
     }
@@ -272,10 +370,12 @@ class DownloadManager: NSObject {
     func cancelDownload(audiobookId: Int) {
         // Cancel while producing resume data so a retried download can pick up
         // where it left off rather than starting over.
+        let account = self.account
         downloadTasks[audiobookId]?.cancel { [weak self] resumeData in
             guard let resumeData else { return }
             DispatchQueue.main.async {
-                self?.resumeDataByBook[audiobookId] = resumeData
+                guard let self, self.account == account else { return }
+                self.resumeDataByBook[audiobookId] = resumeData
             }
         }
         downloadTasks.removeValue(forKey: audiobookId)
@@ -344,27 +444,12 @@ class DownloadManager: NSObject {
     }
 
     func totalDownloadSize() -> Int64 {
-        var total: Int64 = 0
-        let fileManager = FileManager.default
-
-        if let files = try? fileManager.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: [.fileSizeKey]) {
-            for file in files where file.pathExtension != "json" {
-                if let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize {
-                    total += Int64(size)
-                }
-            }
-        }
-
-        return total
+        Self.books(in: downloadsDirectory).values.reduce(0) { $0 + Self.fileSize(at: $1) }
     }
 
     func clearAllDownloads() {
-        let fileManager = FileManager.default
-
-        if let files = try? fileManager.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) {
-            for file in files where file.pathExtension != "json" {
-                try? fileManager.removeItem(at: file)
-            }
+        for file in Self.books(in: downloadsDirectory).values {
+            try? FileManager.default.removeItem(at: file)
         }
 
         downloads.removeAll()
@@ -384,8 +469,9 @@ class DownloadManager: NSObject {
     ///    (replaced, or a multi-file book merged into one m4b).
     @MainActor
     func auditDownloads(online: Bool) async {
-        let account = api?.accountKey
+        let account = self.account
         for (id, state) in downloads {
+            guard self.account == account else { return }
             guard case .downloaded(let fileURL) = state else { continue }
             let size = Self.fileSize(at: fileURL)
             let verdict = DownloadValidator.validateFile(
@@ -400,6 +486,7 @@ class DownloadManager: NSObject {
 
             if let expected = cachedMeta[id]?.duration {
                 let actual = await Self.audioDuration(of: fileURL)
+                guard self.account == account else { return }
                 if case .invalid(let reason) = DownloadValidator.validateDuration(actual: actual, expected: TimeInterval(expected)) {
                     invalidateDownload(audiobookId: id, reason: reason)
                     continue
@@ -415,6 +502,7 @@ class DownloadManager: NSObject {
     @MainActor
     private func refreshIfStale(audiobookId: Int, localSize: Int64, api: SapphoAPI) async {
         let meta = cachedMeta[audiobookId]
+        let account = self.account
         let book: Audiobook
         do {
             book = try await api.getAudiobook(id: audiobookId)
@@ -442,7 +530,7 @@ class DownloadManager: NSObject {
             }
         }
 
-        guard stale else { return }
+        guard stale, self.account == account else { return }
         print("Server file changed for audiobook \(audiobookId); re-downloading")
         let chapters = meta?.chapters?.map { $0.toChapter() }
         removeDownload(audiobookId: audiobookId)
@@ -490,31 +578,31 @@ class DownloadManager: NSObject {
     private func saveMetadata() {
         do {
             let data = try JSONEncoder().encode(Array(cachedMeta.values))
-            try data.write(to: metadataURL)
+            try data.write(to: metadataURL, options: .atomic)
         } catch {
             print("Failed to save download metadata: \(error)")
         }
     }
 
     private func loadMetadata() {
-        if FileManager.default.fileExists(atPath: metadataURL.path) {
-            do {
-                let data = try Data(contentsOf: metadataURL)
-                let metas = try JSONDecoder().decode([DownloadedBookMeta].self, from: data)
-                cachedMeta = Dictionary(metas.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-            } catch {
-                print("Failed to load download metadata: \(error)")
-            }
-        }
-        if let data = try? Data(contentsOf: pendingMetadataURL),
-           let metas = try? JSONDecoder().decode([DownloadedBookMeta].self, from: data) {
-            pendingMeta = Dictionary(metas.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        cachedMeta = Self.readMetadata(at: metadataURL)
+        pendingMeta = Self.readMetadata(at: pendingMetadataURL)
+    }
+
+    private static func readMetadata(at url: URL) -> [Int: DownloadedBookMeta] {
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        do {
+            let metas = try JSONDecoder().decode([DownloadedBookMeta].self, from: Data(contentsOf: url))
+            return Dictionary(metas.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
+        } catch {
+            print("Failed to load download metadata: \(error)")
+            return [:]
         }
     }
 
     private func savePendingMetadata() {
         if let data = try? JSONEncoder().encode(Array(pendingMeta.values)) {
-            try? data.write(to: pendingMetadataURL)
+            try? data.write(to: pendingMetadataURL, options: .atomic)
         }
     }
 
@@ -527,17 +615,15 @@ class DownloadManager: NSObject {
     // MARK: - Private Methods
 
     private func loadDownloadedFiles() {
-        let fileManager = FileManager.default
-
-        guard let files = try? fileManager.contentsOfDirectory(at: downloadsDirectory, includingPropertiesForKeys: nil) else {
-            return
+        for (audiobookId, file) in Self.books(in: downloadsDirectory) {
+            downloads[audiobookId] = .downloaded(localURL: file)
         }
+    }
 
-        for file in files where file.pathExtension != "json" {
-            let filename = file.deletingPathExtension().lastPathComponent
-            if let audiobookId = Int(filename) {
-                downloads[audiobookId] = .downloaded(localURL: file)
-            }
+    private static func books(in directory: URL) -> [Int: URL] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        return files.reduce(into: [:]) { books, file in
+            if let id = Int(file.deletingPathExtension().lastPathComponent) { books[id] = file }
         }
     }
 
@@ -570,10 +656,7 @@ class DownloadManager: NSObject {
 // MARK: - URLSessionDownloadDelegate
 extension DownloadManager: URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        guard let audiobookIdString = downloadTask.taskDescription,
-              let audiobookId = Int(audiobookIdString) else {
-            return
-        }
+        guard let audiobookId = bookId(of: downloadTask) else { return }
 
         // The temp file is deleted when this method returns, so validate and
         // move it here, synchronously.
@@ -600,9 +683,7 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 reason += ": \(serverMessage)"
             }
             try? FileManager.default.removeItem(at: location)
-            DispatchQueue.main.async {
-                self.failDownload(audiobookId: audiobookId, message: reason)
-            }
+            failDownload(audiobookId: audiobookId, message: reason)
             return
         }
 
@@ -617,21 +698,15 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
             try FileManager.default.moveItem(at: location, to: destinationURL)
 
-            DispatchQueue.main.async {
-                self.finishDownload(audiobookId: audiobookId, destination: destinationURL, etag: etag, bytes: size)
-            }
+            finishDownload(audiobookId: audiobookId, destination: destinationURL, etag: etag, bytes: size)
         } catch {
-            DispatchQueue.main.async {
-                self.failDownload(audiobookId: audiobookId, message: error.localizedDescription)
-            }
+            failDownload(audiobookId: audiobookId, message: error.localizedDescription)
         }
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard let audiobookIdString = downloadTask.taskDescription,
-              let audiobookId = Int(audiobookIdString) else {
-            return
-        }
+        // Don't resurrect a download the user cancelled meanwhile.
+        guard let audiobookId = bookId(of: downloadTask), downloadTasks[audiobookId] != nil else { return }
 
         let progress: Double
         if totalBytesExpectedToWrite > 0 {
@@ -640,30 +715,20 @@ extension DownloadManager: URLSessionDownloadDelegate {
             progress = -1
         }
 
-        DispatchQueue.main.async {
-            // Don't resurrect a download the user cancelled meanwhile.
-            guard self.downloadTasks[audiobookId] != nil else { return }
-            self.downloads[audiobookId] = .downloading(progress: progress)
-        }
+        downloads[audiobookId] = .downloading(progress: progress)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error = error,
-              let downloadTask = task as? URLSessionDownloadTask,
-              let audiobookIdString = downloadTask.taskDescription,
-              let audiobookId = Int(audiobookIdString) else {
-            return
-        }
+        guard let error = error as NSError?, let audiobookId = bookId(of: task) else { return }
 
         // User-initiated cancellation (cancelDownload) already reset the state to
         // .notDownloaded — don't overwrite it with .failed.
-        if (error as NSError).code == NSURLErrorCancelled {
+        if error.code == NSURLErrorCancelled {
             return
         }
 
-        DispatchQueue.main.async {
-            self.failDownload(audiobookId: audiobookId, message: error.localizedDescription)
-        }
+        failDownload(audiobookId: audiobookId, message: error.localizedDescription)
+        resumeDataByBook[audiobookId] = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

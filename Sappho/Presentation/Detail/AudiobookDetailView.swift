@@ -1309,9 +1309,11 @@ struct AudiobookDetailView: View {
 
     private func clearRating() async {
         do {
-            let _ = try await api?.setRating(audiobookId: displayBook.id, rating: nil)
+            try await api?.deleteRating(audiobookId: displayBook.id)
             userRating = nil
+            userReviewText = ""
             averageRating = try await api?.getAverageRating(audiobookId: displayBook.id)
+            await loadReviews()
             showToast("Rating cleared")
         } catch {
             showToast("Failed to clear rating")
@@ -1329,6 +1331,10 @@ struct AudiobookDetailView: View {
     private func markFinished() async {
         do {
             try await audioPlayer.markFinished(audiobookId: displayBook.id)
+            // Right at once, also if the refresh below fails.
+            var book = displayBook
+            book.progress = Progress(position: 0, completed: 1)
+            fullAudiobook = book
             await loadFullAudiobook()
             showToast("Marked as finished")
         } catch {

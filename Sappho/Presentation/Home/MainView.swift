@@ -1,3 +1,4 @@
+import Intents
 import SwiftUI
 
 // MARK: - Tab Enum
@@ -118,6 +119,14 @@ struct MainView: View {
             if audioPlayer.currentAudiobook != nil { audioPlayer.togglePlayPause() }
         }
         .announces(audioPlayer.playbackError)
+        // Siri ("play <book> on Sappho", on the phone or in the car) needs
+        // permission once. Asked when somebody has just started a book here:
+        // that is what it is for, and CarPlay can't ask.
+        .onChange(of: audioPlayer.isPlaying) { _, isPlaying in
+            if isPlaying, scenePhase == .active, INPreferences.siriAuthorizationStatus() == .notDetermined {
+                INPreferences.requestSiriAuthorization { _ in }
+            }
+        }
         .sheet(isPresented: $showDownloads) {
             NavigationStack {
                 DownloadsView()
@@ -137,7 +146,7 @@ struct MainView: View {
                     // and this account's queue is dropped before the next
                     // login can replay it.
                     await audioPlayer.prepareForLogout()
-                    authRepository.clear()
+                    api?.signOut()
                 }
             }
         } message: {

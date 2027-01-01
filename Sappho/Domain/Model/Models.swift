@@ -440,15 +440,27 @@ struct AuthResponse: Codable {
     let refreshToken: String?
     let user: LoginUser
     let mustChangePassword: Bool?
-    let mfaRequired: Bool?
-    let mfaToken: String?
 
     enum CodingKeys: String, CodingKey {
         case token, user, refreshToken
         case mustChangePassword = "must_change_password"
+    }
+}
+
+/// What the server answers to the right password of an account with two-step
+/// sign-in. The token is good for a few minutes.
+struct LoginCodeAnswer: Decodable {
+    let mfaRequired: Bool
+    let mfaToken: String
+
+    enum CodingKeys: String, CodingKey {
         case mfaRequired = "mfa_required"
         case mfaToken = "mfa_token"
     }
+}
+
+struct LoginCodeRequired: Error {
+    let mfaToken: String
 }
 
 // MARK: - Refresh Token Response

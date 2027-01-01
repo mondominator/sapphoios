@@ -1,0 +1,377 @@
+import MediaPlayer
+import XCTest
+@testable import Sappho
+
+/// Signing in and out, and what stays on the phone for whom.
+@MainActor
+final class SignInAndDownloadsTests: XCTestCase {
+    private var auth: AuthRepository!
+    private var api: SapphoAPI!
+    private var root: URL!
+    private let server = URL(string: "https://books.example")!
+    private let store = ProgressStore()
+
+    override func setUp() async throws {
+        MockURLProtocol.reset()
+        auth = AuthRepository()
+        auth.clear()
+        api = SapphoAPI(authRepository: auth, session: URLSession(configuration: Self.mocked))
+        root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        serverAnswers()
+    }
+
+    override func tearDown() async throws {
+        for id in 1...2 {
+            signIn(id)
+            store.clear(account: auth.accountKey!)
+        }
+        auth.clear()
+        MockURLProtocol.reset()
+        try? FileManager.default.removeItem(at: root)
+    }
+
+    private static var mocked: URLSessionConfiguration {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockURLProtocol.self]
+        return configuration
+    }
+
+    private func signIn(_ id: Int) {
+        let user = try! JSONDecoder().decode(LoginUser.self, from: Data(#"{"id":\#(id),"username":"u\#(id)","is_admin":0}"#.utf8))
+        auth.store(serverURL: server, token: "token-\(id)", refreshToken: "refresh-\(id)", user: user)
+    }
+
+    private func serverAnswers(_ status: Int = 200, _ body: Data = Data("{}".utf8), meanwhile: ((URLRequest) -> Void)? = nil) {
+        MockURLProtocol.requestHandler = { request in
+            meanwhile?(request)
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, body)
+        }
+    }
+
+    private func asked(_ path: String) -> URLRequest? {
+        MockURLProtocol.capturedRequests.first { $0.url?.path == path }
+    }
+
+    private func body(_ request: URLRequest?) throws -> [String: String] {
+        let stream = try XCTUnwrap(request?.httpBodyStream)
+        stream.open()
+        defer { stream.close() }
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        return try JSONDecoder().decode([String: String].self, from: Data(buffer.prefix(max(count, 0))))
+    }
+
+    private func wait(_ what: String, until done: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(10)
+        while !done() {
+            guard Date() < deadline else { return XCTFail("not in time: \(what)") }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    // MARK: - Two-step sign-in
+
+    func testTwoStepSignInAsksForACode() async throws {
+        serverAnswers(200, Data(#"{"mfa_required":true,"mfa_token":"half","message":"MFA verification required"}"#.utf8))
+        do {
+            _ = try await api.login(serverURL: server, username: "u", password: "p")
+            XCTFail("signed in without the code")
+        } catch let next as LoginCodeRequired {
+            XCTAssertEqual(next.mfaToken, "half")
+        }
+
+        serverAnswers(200, Data(#"{"token":"t","refreshToken":"r","user":{"id":1,"username":"u","is_admin":0}}"#.utf8))
+        let answer = try await api.verifyLoginCode(serverURL: server, mfaToken: "half", code: "123 456")
+        XCTAssertEqual(answer.token, "t")
+        XCTAssertEqual(answer.refreshToken, "r")
+        XCTAssertEqual(try body(asked("/api/auth/verify-mfa")), ["mfa_token": "half", "token": "123456"])
+    }
+
+    // MARK: - Signing out
+
+    private var logouts: [URLRequest] {
+        MockURLProtocol.capturedRequests.filter { $0.url?.path == "/api/auth/logout" }
+    }
+
+    private func bearer(_ request: URLRequest) -> String? { request.value(forHTTPHeaderField: "Authorization") }
+
+    func testSigningOutIsToldToTheServer() async throws {
+        signIn(1)
+        api.signOut()
+        XCTAssertFalse(api.isSignedIn, "at once")
+        try await wait("the request") { !logouts.isEmpty }
+        XCTAssertEqual(logouts.map(bearer), ["Bearer token-1"])
+        XCTAssertEqual(try body(logouts.first), ["refreshToken": "refresh-1"])
+    }
+
+    /// `token-1` has expired; a refresh answers after `meanwhile`.
+    private func tokenHasExpired(meanwhile: (() -> Void)? = nil) {
+        MockURLProtocol.requestHandler = { request in
+            let isRefresh = request.url!.path == "/api/auth/refresh"
+            if isRefresh, let meanwhile { DispatchQueue.main.sync(execute: meanwhile) }
+            let isOld = request.value(forHTTPHeaderField: "Authorization") == "Bearer token-1"
+            return (HTTPURLResponse(url: request.url!, statusCode: isOld ? 401 : 200, httpVersion: nil, headerFields: nil)!,
+                    Data((isRefresh ? #"{"token":"token-1b","refreshToken":"refresh-1b"}"# : #"{"error":"No"}"#).utf8))
+        }
+    }
+
+    func testSigningOutWithAnExpiredToken() async throws {
+        signIn(1)
+        tokenHasExpired()
+        api.signOut()
+        try await wait("the second request") { logouts.count == 2 }
+        XCTAssertEqual(logouts.map(bearer), ["Bearer token-1", "Bearer token-1b"])
+        XCTAssertEqual(try body(logouts.last), ["refreshToken": "refresh-1b"])
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(logouts.count, 2)
+        XCTAssertNil(auth.token)
+        XCTAssertNil(auth.refreshToken)
+    }
+
+    func testSigningOutWhileTheTokenIsRenewed() async throws {
+        signIn(1)
+        tokenHasExpired(meanwhile: { self.api.signOut() })
+        _ = try? await api.getNotifications()
+        try await wait("the request") { !logouts.isEmpty }
+        XCTAssertEqual(logouts.map(bearer), ["Bearer token-1b"])
+        XCTAssertEqual(try body(logouts.first), ["refreshToken": "refresh-1b"])
+        XCTAssertEqual(MockURLProtocol.capturedRequests.filter { $0.url?.path == "/api/auth/refresh" }.count, 1)
+        XCTAssertNil(auth.token)
+        XCTAssertNil(auth.refreshToken)
+    }
+
+    // MARK: - Covers
+
+    private func saveCover() { ImageCache.shared.setImage(UIImage(systemName: "book")!, for: "cover") }
+    private var hasCover: Bool { ImageCache.shared.image(for: "cover") != nil }
+
+    func testCoversStayWithThePersonWhoLoadedThem() async throws {
+        signIn(1)
+        saveCover()
+        auth.clearToken()
+        signIn(1)
+        XCTAssertTrue(hasCover, "the same person again")
+
+        auth.clearToken()
+        signIn(2)
+        XCTAssertFalse(hasCover, "somebody else after the sign-in expired")
+
+        saveCover()
+        api.signOut()
+        XCTAssertFalse(hasCover)
+    }
+
+    func testACoverThatIsBeingSavedIsRemovedToo() async throws {
+        for _ in 1...20 { saveCover() }
+        ImageCache.shared.removeAll()
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertFalse(hasCover)
+    }
+
+    // MARK: - Leaving quickly
+
+    func testWaitingPlacesAreSentBeforeSigningOut() async throws {
+        signIn(1)
+        let account = auth.accountKey!
+        let player = AudioPlayerService()
+        player.configure(api: api)
+        store.savePending(account: account, audiobookId: 7, position: 1200)
+        store.savePending(account: account, audiobookId: 8, position: 300)
+
+        await player.prepareForLogout()
+
+        XCTAssertNotNil(asked("/api/audiobooks/7/progress"))
+        XCTAssertNotNil(asked("/api/audiobooks/8/progress"))
+        XCTAssertEqual(store.pending(account: account), [:])
+    }
+
+    /// A server that does not answer holds nobody up.
+    func testSigningOutDoesNotWaitForTheServer() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [SilentServer.self]
+        api = SapphoAPI(authRepository: auth, session: URLSession(configuration: configuration))
+        signIn(1)
+        let player = AudioPlayerService()
+        player.configure(api: api)
+        for id in 7...9 { store.savePending(account: auth.accountKey!, audiobookId: id, position: 1200) }
+
+        let start = Date()
+        await player.prepareForLogout()
+        api.signOut()
+        XCTAssertLessThan(Date().timeIntervalSince(start), 7)
+        XCTAssertFalse(api.isSignedIn)
+    }
+
+    // MARK: - Settings and ratings
+
+    func testANewSkipLengthReachesTheLockScreen() {
+        defer { ["skipForwardSeconds", "skipBackwardSeconds"].forEach { UserDefaults.standard.removeObject(forKey: $0) } }
+        let player = AudioPlayerService()
+        UserDefaults.standard.set(45, forKey: "skipForwardSeconds")
+        UserDefaults.standard.set(10, forKey: "skipBackwardSeconds")
+        player.updateSkipIntervals()
+        XCTAssertEqual(MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals, [45])
+        XCTAssertEqual(MPRemoteCommandCenter.shared().skipBackwardCommand.preferredIntervals, [10])
+    }
+
+    func testARatingIsCleared() async throws {
+        signIn(1)
+        try await api.deleteRating(audiobookId: 7)
+        XCTAssertEqual(asked("/api/ratings/audiobook/7")?.httpMethod, "DELETE")
+    }
+
+    // MARK: - Downloads
+
+    private let audio = Data([0, 0, 0, 0x20]) + Data("ftypM4B ".utf8) + Data(count: 200_000)
+
+    private func launch() -> DownloadManager {
+        let manager = DownloadManager(root: root, configuration: { Self.mocked })
+        manager.configure(api: api)
+        return manager
+    }
+
+    /// Book 7 as versions without an account left it.
+    private func leaveAnOldDownload() throws {
+        try audio.write(to: root.appendingPathComponent("7.m4b"))
+        try JSONEncoder().encode([DownloadedBookMeta(from: Audiobook(id: 7, title: "Tin Harbour"))])
+            .write(to: root.appendingPathComponent("metadata.json"))
+    }
+
+    private func titles(_ manager: DownloadManager) -> [String] { manager.downloadedAudiobooks().map(\.title) }
+
+    func testDownloadsFromBeforeStayWithWhoeverIsSignedIn() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        let manager = launch()
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(manager.localURL(for: 7))), audio)
+
+        signIn(2)
+        XCTAssertEqual(titles(manager), [])
+        XCTAssertNil(manager.localURL(for: 7))
+        XCTAssertFalse(manager.isDownloaded(7))
+        XCTAssertEqual(manager.totalDownloadSize(), 0)
+        manager.clearAllDownloads()
+        XCTAssertEqual(titles(launch()), [])
+
+        signIn(1)
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        auth.clearToken() // expired: still the same person
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        XCTAssertEqual(titles(launch()), ["Tin Harbour"])
+    }
+
+    func testDownloadsFromBeforeAreNotForTheNextPerson() throws {
+        try leaveAnOldDownload()
+        let manager = launch()
+        signIn(1)
+        XCTAssertEqual(titles(manager), [])
+        XCTAssertEqual(titles(launch()), [], "nor at a later start")
+        manager.clearAllDownloads()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("7.m4b").path), "the file is kept")
+    }
+
+    func testDownloadsFromBeforeComeBackAfterAnExpiredSignIn() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        auth.clearToken()
+        let manager = launch()
+        signIn(2)
+        XCTAssertEqual(titles(manager), [])
+        signIn(1)
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+    }
+
+    func testAnOldTaskIsForThePersonWhoStartedIt() {
+        signIn(1)
+        let manager = launch()
+        signIn(2)
+        breakOff("7", manager)
+        XCTAssertNil(manager.downloads[7])
+        XCTAssertNil(manager.resumeDataByBook[7])
+        signIn(1)
+        breakOff("7", manager)
+        XCTAssertEqual(manager.resumeDataByBook[7], partial)
+    }
+
+    func testADownloadIsForThePersonWhoMadeIt() async throws {
+        signIn(1)
+        serverAnswers(200, audio)
+        let manager = launch()
+        manager.download(audiobook: Audiobook(id: 7, title: "Tin Harbour"))
+        try await wait("the download") { manager.isDownloaded(7) }
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        signIn(2)
+        XCTAssertEqual(titles(manager), [])
+        XCTAssertNil(manager.localURL(for: 7))
+    }
+
+    func testADownloadEndsWhenSomebodyElseSignsIn() async throws {
+        signIn(1)
+        serverAnswers(200, audio) { request in
+            if request.url!.path.hasSuffix("stream") { DispatchQueue.main.sync { self.signIn(2) } }
+        }
+        let manager = launch()
+        manager.download(audiobook: Audiobook(id: 7, title: "Tin Harbour"))
+        try await wait("the switch") { auth.token == "token-2" }
+        try await Task.sleep(for: .milliseconds(500))
+        XCTAssertNil(manager.localURL(for: 7))
+        XCTAssertNil(manager.downloads[7])
+    }
+
+    private let partial = Data("partial".utf8)
+
+    private func breakOff(_ task: String, _ manager: DownloadManager) {
+        let broken = URLSession.shared.downloadTask(with: server)
+        broken.taskDescription = task
+        let error = NSError(domain: NSURLErrorDomain, code: NSURLErrorNetworkConnectionLost,
+                            userInfo: [NSURLSessionDownloadTaskResumeData: partial])
+        manager.urlSession(.shared, task: broken, didCompleteWithError: error)
+    }
+
+    func testABrokenOffDownloadGoesOnWhereItStopped() {
+        signIn(1)
+        let manager = launch()
+        breakOff("7|\(auth.accountKey!)", manager)
+        XCTAssertEqual(manager.resumeDataByBook[7], partial)
+        guard case .failed = manager.downloads[7] else { return XCTFail("not shown as failed") }
+    }
+
+    /// Written next to the old list and then put in its place, so that there is
+    /// a whole one at any moment.
+    func testTheListOfDownloadsIsReplacedInOneStep() throws {
+        try leaveAnOldDownload()
+        signIn(1)
+        let manager = launch()
+        let list = try XCTUnwrap(manager.localURL(for: 7)).deletingLastPathComponent().appendingPathComponent("metadata.json")
+        let file = { try FileManager.default.attributesOfItem(atPath: list.path)[.systemFileNumber] as? Int }
+        let before = try file()
+        manager.updatePosition(audiobookId: 7, position: 60)
+        XCTAssertNotNil(before)
+        XCTAssertNotEqual(try file(), before)
+    }
+
+    func testADownloadedBookStaysFinishedOffline() {
+        var meta = DownloadedBookMeta(from: Audiobook(id: 7, title: "Tin Harbour"))
+        meta.lastPosition = 0
+        meta.completed = 1
+        XCTAssertEqual(meta.toAudiobook().progress?.isCompleted, true)
+    }
+
+    // MARK: - App Store
+
+    func testThePrivacyManifestIsInTheApp() throws {
+        let file = try XCTUnwrap(Bundle.main.url(forResource: "PrivacyInfo", withExtension: "xcprivacy"))
+        let manifest = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as? [String: Any]
+        let apis = manifest?["NSPrivacyAccessedAPITypes"] as? [[String: Any]]
+        XCTAssertEqual(apis?.first?["NSPrivacyAccessedAPITypeReasons"] as? [String], ["CA92.1"])
+    }
+}
+
+private final class SilentServer: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {}
+    override func stopLoading() {}
+}

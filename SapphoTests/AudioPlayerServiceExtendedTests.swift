@@ -664,6 +664,20 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(sent, ["0 1 false"])
     }
 
+    func testMarkedFinishedOfflineIsRecordedLater() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.markFinished(audiobookId: bookId)
+        XCTAssertEqual(player.position, 0)
+        XCTAssertNotNil(store.pendingFinish(account: account, audiobookId: bookId))
+
+        MockURLProtocol.capturedRequests = []
+        serverBook = bookJSON(3600, secondsAgo: 600)
+        player.syncPendingProgress()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        XCTAssertEqual(sent, ["0 1 false"])
+    }
+
     func testAFinishFromBeforeDoesNotUndoListeningElsewhere() async throws {
         store.savePendingFinish(account: account, audiobookId: bookId, at: Date().addingTimeInterval(-3600))
         serverBook = bookJSON(1200, secondsAgo: 60).replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
