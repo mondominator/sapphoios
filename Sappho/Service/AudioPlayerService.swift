@@ -117,6 +117,8 @@ class AudioPlayerService: NSObject {
     private var lastRequest: (() async -> Void)?
     /// The newest place per book; an older one that still waits is not sent.
     private var newestPlace: [Int: Int] = [:]
+    /// When the server last refused a waiting place.
+    private var refusedAt: [Int: Date] = [:]
     /// Sent, and not answered yet.
     private var placesOnTheirWay: [Int: Int] = [:]
     /// See `PlacePolicy.trustedPause`. Injectable for tests.
@@ -198,6 +200,7 @@ class AudioPlayerService: NSObject {
     private func signInChanged() {
         let listener = account
         account = api?.accountKey
+        refusedAt = [:]
         guard let audiobook = currentAudiobook, api?.isSignedIn != true || account != listener else { return }
         if let listener, place > 0, isPlaying {
             progressStore.savePending(account: listener, audiobookId: audiobook.id, position: Int(place))
@@ -1308,6 +1311,8 @@ class AudioPlayerService: NSObject {
     /// Listening done on another device since must not be erased by a phone
     /// reconnecting with an hours-old position, so the server is asked first.
     private func sendPending(of audiobookId: Int, account: String, api: SapphoAPI) async {
+        // It may refuse again, so not with every place that gets through.
+        if let refused = refusedAt[audiobookId], Date().timeIntervalSince(refused) < 60 { return }
         // The place the listener set off from decides, not the one that waits.
         if currentAudiobook?.id == audiobookId, placeQuestion != nil {
             await askServer()
@@ -1346,7 +1351,11 @@ class AudioPlayerService: NSObject {
             // posting to the dead id indefinitely). Anything else
             // (including 401, which the API layer refreshes) stays
             // queued for the next attempt.
-            guard case let .httpError(statusCode, _, _) = error, statusCode == 404 || statusCode == 410 else { return }
+            guard case let .httpError(statusCode, _, _) = error else { return }
+            guard statusCode == 404 || statusCode == 410 else {
+                refusedAt[audiobookId] = Date()
+                return
+            }
             print("Dropped pending progress for audiobook \(audiobookId): server returned \(statusCode)")
         } catch {
             return // Still offline — will retry next time

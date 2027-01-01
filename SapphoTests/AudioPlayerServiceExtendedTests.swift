@@ -1017,4 +1017,21 @@ final class KeepYourPlaceTests: XCTestCase {
         NetworkMonitor.shared.onReturn?()
         try await wait("the other place") { player.position == 9000 }
     }
+
+    func testARefusedPlaceIsNotTriedWithEverySave() async throws {
+        try await loadPaused()
+        store.savePending(account: account, audiobookId: 7, position: 1200)
+        let answers = MockURLProtocol.requestHandler!
+        MockURLProtocol.requestHandler = { request in
+            guard request.url!.path.hasSuffix("audiobooks/7") else { return try answers(request) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        for place in [3700.0, 3800, 3900] {
+            await player.seek(to: place)
+            try await settle()
+        }
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(MockURLProtocol.capturedRequests.filter { $0.url!.path.hasSuffix("audiobooks/7") }.count, 1)
+        XCTAssertEqual(store.pending(account: account), [7: 1200], "it is kept")
+    }
 }
