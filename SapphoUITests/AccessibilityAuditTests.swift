@@ -156,7 +156,12 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     private func type(_ text: String, into field: XCUIElement) {
-        tap(field)
+        // A tap while the keyboard is moving can get lost.
+        for _ in 1...3 {
+            tap(field)
+            let focus = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: field)
+            if XCTWaiter().wait(for: [focus], timeout: 3) == .completed { break }
+        }
         field.typeText(text)
     }
 
