@@ -151,8 +151,12 @@ class DownloadManager: NSObject {
     /// Whose downloads these are. The files of everybody else stay where they
     /// are, unseen, until that person signs in again.
     private var account: String?
-    /// Whether files and tasks that name no account are this account's.
-    private var ownsOldDownloads = true
+    /// The folder name of the account that files and tasks without one belong
+    /// to, once there is one.
+    private var ownerOfOldDownloads: String?
+    private var ownsOldDownloads: Bool {
+        ownerOfOldDownloads == nil || ownerOfOldDownloads == Self.folderName(of: account)
+    }
     private var _session: URLSession?
     @ObservationIgnored private let sessionConfiguration: () -> URLSessionConfiguration
 
@@ -210,13 +214,13 @@ class DownloadManager: NSObject {
         downloadsDirectory = root
         sessionConfiguration = configuration ?? Self.backgroundConfiguration
         super.init()
+        ownerOfOldDownloads = try? String(contentsOf: ownerURL, encoding: .utf8)
         loadMetadata()
         loadDownloadedFiles()
     }
 
     func configure(api: SapphoAPI) {
         self.api = api
-        recordOwnerOfOldDownloads(api.accountKey)
         showDownloads(of: api.accountKey)
         api.onSignInChange { [weak self, weak api] in
             guard let self, api?.accountKey != self.account else { return }
@@ -236,8 +240,11 @@ class DownloadManager: NSObject {
         self.account = account
         downloadsDirectory = root
         let folder = Self.folderName(of: account)
-        ownsOldDownloads = (try? String(contentsOf: ownerURL, encoding: .utf8)) == folder
         if account != nil {
+            if ownerOfOldDownloads == nil {
+                ownerOfOldDownloads = folder
+                try? Data(folder.utf8).write(to: ownerURL, options: .atomic)
+            }
             downloadsDirectory = root.appendingPathComponent(folder, isDirectory: true)
             try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
         }
@@ -256,13 +263,7 @@ class DownloadManager: NSObject {
     private var ownerURL: URL { root.appendingPathComponent("owner") }
 
     /// Versions before this one kept no account with a download. Those belong
-    /// to the account known when this version first runs, signed in or expired.
-    /// Without one they stay where they are, and nobody else gets them.
-    private func recordOwnerOfOldDownloads(_ account: String?) {
-        guard !FileManager.default.fileExists(atPath: ownerURL.path) else { return }
-        try? Data(Self.folderName(of: account).utf8).write(to: ownerURL, options: .atomic)
-    }
-
+    /// to the first account this version knows, signed in or expired.
     private func adoptOldDownloads() {
         let fileManager = FileManager.default
         let books = Self.books(in: root)

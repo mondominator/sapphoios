@@ -263,14 +263,17 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(titles(launch()), ["Tin Harbour"])
     }
 
-    func testDownloadsFromBeforeAreNotForTheNextPerson() throws {
+    func testDownloadsFromBeforeWaitForTheFirstPersonWhoSignsIn() throws {
         try leaveAnOldDownload()
+        _ = launch()
         let manager = launch()
         signIn(1)
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        signIn(2)
         XCTAssertEqual(titles(manager), [])
         XCTAssertEqual(titles(launch()), [], "nor at a later start")
-        manager.clearAllDownloads()
-        XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("7.m4b").path), "the file is kept")
+        signIn(1)
+        XCTAssertEqual(titles(launch()), ["Tin Harbour"])
     }
 
     func testDownloadsFromBeforeComeBackAfterAnExpiredSignIn() throws {

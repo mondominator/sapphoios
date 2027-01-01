@@ -155,8 +155,7 @@ The pure rules live in `Domain/PlaybackPolicy.swift` and `Domain/StreamingPolicy
 - Re-downloads when the server's `file_size` changes (replaced or merged file)
 - Each account has its own folder (`showDownloads(of:)`, hash of the account key) and
   sees no other; sign-out keeps the files. Files of versions before that lie next to the
-  folders; the file `owner` names whose they are (the account known at the first start,
-  or nobody: then they stay hidden). A running download ends with its sign-in
+  folders; the file `owner` names whose they are (the first account known). A running download ends with its sign-in
 - Stores files in Application Support, all named `.m4b`; the player gets the real
   type from the first bytes (`DownloadedFileType`)
 - Player checks for local files first
