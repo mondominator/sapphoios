@@ -47,7 +47,8 @@ class AudioPlayerService: NSObject {
     var playbackError: String?
 
     // MARK: - Private Properties
-    private var player: AVPlayer?
+    /// Not private for tests.
+    var player: AVPlayer?
     private var playerItem: AVPlayerItem?
     private var timeObserver: Any?
     private var sleepTimer: Timer?
@@ -611,7 +612,7 @@ class AudioPlayerService: NSObject {
         }
         // Picked another place meanwhile: that one counts.
         guard let question = placeQuestion, changes == placeChanges else { return }
-        switch answer(to: question, position: Int(position), isPaused: !isPlaying, server: fresh) {
+        switch answer(to: question, position: Int(place), isPaused: !isPlaying, server: fresh) {
         case .stay:
             placeQuestion = nil
             if let account = api.accountKey {

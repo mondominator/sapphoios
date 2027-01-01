@@ -999,4 +999,22 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertFalse(store.isUnsent(account: account, audiobookId: bookId))
         XCTAssertNil(MockURLProtocol.capturedRequests.first { $0.url!.path.hasSuffix("audiobooks/7") }, "the server has that one")
     }
+
+    private final class SlowSeeks: AVPlayer {
+        override func seek(to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime, completionHandler: @escaping (Bool) -> Void) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { completionHandler(true) }
+        }
+    }
+
+    func testAnAnswerDuringASkipLooksAtWhereItGoes() async throws {
+        try await loadPaused()
+        player.trustedPause = 0
+        player.player = SlowSeeks()
+        serverBook = longBook(9000)
+        player.skipForward(seconds: 30)
+        player.isPlaying = true
+        try await Task.sleep(for: .milliseconds(50))
+        NetworkMonitor.shared.onReturn?()
+        try await wait("the other place") { player.position == 9000 }
+    }
 }
