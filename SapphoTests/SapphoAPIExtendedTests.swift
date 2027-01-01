@@ -170,6 +170,56 @@ final class SapphoAPIExtendedTests: XCTestCase {
         XCTAssertFalse(collections[1].isInCollection)
     }
 
+    /// The body as the server gets it: URLSession hands it over as a stream.
+    private func sentJSON() throws -> [String: Any] {
+        let request = try XCTUnwrap(MockURLProtocol.capturedRequests.last)
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open()
+            defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let read = stream.read(&buffer, maxLength: buffer.count)
+                if read <= 0 { break }
+                data.append(buffer, count: read)
+            }
+        }
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    }
+
+    private func answer(_ body: String) {
+        MockURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(body.utf8))
+        }
+    }
+
+    func testCreateCollectionSendsWhetherOthersMayAdd() async throws {
+        answer(#"{"id": 3, "name": "Horror", "user_id": 1, "is_public": 1, "allow_adds": 1, "can_add": 1}"#)
+
+        let collection = try await api.createCollection(name: "Horror", isPublic: true, allowAdds: true)
+        XCTAssertEqual(try sentJSON()["allow_adds"] as? Bool, true)
+        XCTAssertEqual(collection.allowAdds, 1)
+        XCTAssertEqual(collection.canAdd, 1)
+
+        _ = try await api.createCollection(name: "Horror")
+        XCTAssertNil(try sentJSON()["allow_adds"], "left out, not null")
+    }
+
+    func testUpdateCollection() async throws {
+        answer(#"{"id": 3, "name": "Horror", "user_id": 1}"#)
+
+        try await api.updateCollection(id: 3, name: "Horror", description: "", isPublic: true, allowAdds: false)
+
+        let request = try XCTUnwrap(MockURLProtocol.capturedRequests.last)
+        XCTAssertEqual(request.httpMethod, "PUT")
+        XCTAssertEqual(request.url?.path, "/api/collections/3")
+        let json = try sentJSON()
+        XCTAssertEqual(json["name"] as? String, "Horror")
+        XCTAssertEqual(json["description"] as? String, "")
+        XCTAssertEqual(json["is_public"] as? Bool, true)
+        XCTAssertEqual(json["allow_adds"] as? Bool, false)
+    }
+
     // MARK: - Ratings
 
     func testGetUserRating() async throws {
@@ -931,5 +981,109 @@ final class SapphoAPIExtendedTests: XCTestCase {
         {"id": \(id), "username": "\(username)", "is_admin": \(isAdmin)}
         """.data(using: .utf8)!
         return try! JSONDecoder().decode(LoginUser.self, from: json)
+    }
+}
+
+// MARK: - Who may change a collection
+
+final class CollectionAccessTests: XCTestCase {
+    private func decode<T: Decodable>(_ json: String) throws -> T {
+        try JSONDecoder().decode(T.self, from: Data(json.utf8))
+    }
+
+    private func makeDetail(_ fields: String) throws -> CollectionDetail {
+        try decode(#"{"id": 1, "name": "Mine", "user_id": 1, \#(fields)}"#)
+    }
+
+    func testTheNewFieldsAreRead() throws {
+        let detail = try makeDetail(#"""
+        "allow_adds": 1, "can_add": 0, "is_public": 1, "books": [
+            {"id": 4, "title": "A", "can_remove": 1}, {"id": 5, "title": "B", "can_remove": 0}]
+        """#)
+        XCTAssertEqual(detail.allowAdds, 1)
+        XCTAssertEqual(detail.canAdd, 0)
+        XCTAssertEqual(detail.books.map(\.canRemove), [1, 0])
+        XCTAssertEqual(detail.summary.allowAdds, 1)
+        XCTAssertEqual(detail.summary.canAdd, 0)
+
+        let entry: CollectionForBook = try decode(
+            #"{"id": 1, "name": "A", "user_id": 1, "contains_book": 1, "allow_adds": 1, "can_add": 1, "can_remove": 0}"#)
+        XCTAssertEqual(entry.allowAdds, 1)
+        XCTAssertEqual(entry.canAdd, 1)
+        XCTAssertEqual(entry.canRemove, 0)
+    }
+
+    func testAnOlderServerLeavesThemOut() throws {
+        let detail = try makeDetail(#""is_public": 1, "books": [{"id": 4, "title": "A"}]"#)
+        XCTAssertNil(detail.allowAdds)
+        XCTAssertNil(detail.canAdd)
+        XCTAssertNil(detail.books[0].canRemove)
+        let entry: CollectionForBook = try decode(#"{"id": 1, "name": "A", "user_id": 1, "contains_book": 1}"#)
+        XCTAssertNil(entry.canRemove)
+    }
+
+    func testWithoutAnAnswerOnlyTheOwnerAndAdminsMayChange() {
+        XCTAssertTrue(CollectionAccess.isAllowed(nil, isOwner: 1, isAdmin: false))
+        XCTAssertTrue(CollectionAccess.isAllowed(nil, isOwner: 0, isAdmin: true))
+        XCTAssertFalse(CollectionAccess.isAllowed(nil, isOwner: 0, isAdmin: false))
+        XCTAssertFalse(CollectionAccess.isAllowed(0, isOwner: 1, isAdmin: true), "the server's answer counts")
+        XCTAssertTrue(CollectionAccess.isAllowed(1, isOwner: 0, isAdmin: false))
+    }
+
+    func testThePickerListsWhatCanBeChangedOrHoldsTheBook() throws {
+        let collections: [Collection] = try decode(#"""
+        [{"id": 1, "name": "Open", "user_id": 2, "is_owner": 0, "can_add": 1},
+         {"id": 2, "name": "Read only", "user_id": 2, "is_owner": 0, "can_add": 0},
+         {"id": 3, "name": "Added by me, closed since", "user_id": 2, "is_owner": 0, "can_add": 0},
+         {"id": 4, "name": "Added by somebody else", "user_id": 2, "is_owner": 0, "can_add": 1}]
+        """#)
+        let forBook: [CollectionForBook] = try decode(#"""
+        [{"id": 1, "name": "", "user_id": 2, "contains_book": 0, "can_remove": 0},
+         {"id": 2, "name": "", "user_id": 2, "contains_book": 0, "can_remove": 0},
+         {"id": 3, "name": "", "user_id": 2, "contains_book": 1, "can_remove": 1},
+         {"id": 4, "name": "", "user_id": 2, "contains_book": 1, "can_remove": 0}]
+        """#)
+        let choices = CollectionAccess.choices(collections, forBook: forBook, isAdmin: false)
+        XCTAssertEqual(choices.map(\.id), [1, 3, 4])
+        XCTAssertEqual(choices.map(\.containsBook), [false, true, true])
+        XCTAssertEqual(choices.map(\.canChange), [true, true, false])
+    }
+
+    func testThePickerWithAnOlderServer() throws {
+        let collections: [Collection] = try decode(#"""
+        [{"id": 1, "name": "Mine", "user_id": 1, "is_owner": 1}, {"id": 2, "name": "Theirs", "user_id": 2, "is_owner": 0}]
+        """#)
+        XCTAssertEqual(CollectionAccess.choices(collections, forBook: [], isAdmin: false).map(\.id), [1])
+        XCTAssertEqual(CollectionAccess.choices(collections, forBook: [], isAdmin: true).map(\.id), [1, 2])
+    }
+
+    func testTheLabel() {
+        XCTAssertEqual(CollectionAccess.label(isPublic: 1, allowAdds: 1), "Public · anyone can add")
+        XCTAssertEqual(CollectionAccess.label(isPublic: 1, allowAdds: 0), "Public · read only")
+        XCTAssertNil(CollectionAccess.label(isPublic: 0, allowAdds: 1))
+        XCTAssertNil(CollectionAccess.label(isPublic: 1, allowAdds: nil))
+    }
+
+    func testANewPublicCollectionLetsOthersAdd() {
+        var form = CollectionForm()
+        XCTAssertNil(form.allowAddsToSend, "private: nothing to say about others")
+        XCTAssertNil(form.descriptionToSend)
+        form.isPublic = true
+        XCTAssertEqual(form.allowAddsToSend, true)
+        form.allowAdds = false
+        XCTAssertEqual(form.allowAddsToSend, false)
+    }
+
+    func testEditingShowsAndKeepsWhatIsStored() throws {
+        let readOnly = CollectionForm(editing: try makeDetail(#""is_public": 1, "allow_adds": 0, "books": []"#))
+        XCTAssertFalse(readOnly.allowAdds)
+        XCTAssertEqual(readOnly.allowAddsToSend, false)
+
+        var hidden = CollectionForm(editing: try makeDetail(#""is_public": 0, "allow_adds": 0, "description": "x", "books": []"#))
+        XCTAssertEqual(hidden.allowAddsToSend, false, "untouched, as an admin saves it")
+        hidden.isPublic = true
+        XCTAssertEqual(hidden.allowAddsToSend, true, "on when it is made public")
+        hidden.description = ""
+        XCTAssertEqual(hidden.descriptionToSend, "", "emptied, so sent")
     }
 }

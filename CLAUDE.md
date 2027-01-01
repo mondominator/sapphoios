@@ -117,6 +117,10 @@ Sappho/
   (`PlaybackCompletionPolicy`); an early end keeps the position and shows an error.
 - Never auto-resumes on route changes; interruption end resumes only if
   `.shouldResume` AND it was playing.
+- A book without a stored length takes it from the player item. Until that is known
+  `duration` is 0: dragging the bar does nothing, skipping still works (`PositionMath`)
+- "Mark as Not Finished" goes through `markNotFinished`, which also moves the local,
+  queued and loaded positions off the book's end, or it would be finished again
 - Sleep timer support
 - Stream choice (`Domain/StreamingPolicy.swift`, unit tested): downloaded → local
   file; cellular / expensive / Low Data Mode → HLS `hls/master.m3u8`; "Data

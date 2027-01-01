@@ -76,6 +76,51 @@ enum PlaybackCompletionPolicy {
     }
 }
 
+// MARK: - Where a seek lands
+
+enum PositionMath {
+    /// The book's length: the server's, or the player item's when the server
+    /// has none. 0 while neither is known (a stream says "indefinite" first).
+    static func bookLength(stored: Int?, item: TimeInterval?) -> TimeInterval {
+        if let stored, stored > 0 { return TimeInterval(stored) }
+        if let item, item.isFinite, item > 0 { return item }
+        return 0
+    }
+
+    /// The length the position bar covers: the chapter's, or the book's with no
+    /// chapter. A chapter without a length runs to the end of the book. Nil
+    /// while unknown: the bar then stays put, since any place on it is a guess.
+    static func barLength(chapter: Chapter?, bookLength: TimeInterval) -> TimeInterval? {
+        if let length = chapter?.duration, length.isFinite, length > 0 { return length }
+        let length = bookLength - (chapter?.startTime ?? 0)
+        return bookLength > 0 && length.isFinite && length > 0 ? length : nil
+    }
+
+    /// How much of the bar is filled, 0...1.
+    static func fraction(elapsed: TimeInterval, length: TimeInterval?) -> Double {
+        guard let length, length > 0 else { return 0 }
+        return max(0, min(1, elapsed / length))
+    }
+
+    /// The place in the book for `elapsed` seconds on a bar that starts at
+    /// `start`. Nil (no seek) while the length is unknown.
+    static func seekTarget(elapsed: TimeInterval, start: TimeInterval, length: TimeInterval?) -> TimeInterval? {
+        guard let length, length > 0, elapsed.isFinite else { return nil }
+        return start + max(0, min(length, elapsed))
+    }
+
+    /// The same for a place on the bar, 0...1.
+    static func seekTarget(fraction: Double, start: TimeInterval, length: TimeInterval?) -> TimeInterval? {
+        seekTarget(elapsed: fraction * (length ?? 0), start: start, length: length)
+    }
+
+    /// Skipping forward never goes back, whatever is known about the length.
+    static func skipForwardTarget(from position: TimeInterval, seconds: TimeInterval, bookLength: TimeInterval) -> TimeInterval {
+        guard bookLength > 0 else { return position + seconds }
+        return max(position, min(position + seconds, bookLength))
+    }
+}
+
 // MARK: - Which position wins
 
 /// A position saved on this device, with when it was saved.

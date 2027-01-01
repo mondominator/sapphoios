@@ -517,6 +517,21 @@ final class SapphoAPITests: XCTestCase {
         try await api.markFinished(audiobookId: 42)
     }
 
+    func testMarkNotFinished() async throws {
+        MockURLProtocol.requestHandler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data(#"{"position": 1234, "completed": 0}"#.utf8))
+        }
+
+        let place = try await api.markNotFinished(audiobookId: 42)
+
+        let request = try XCTUnwrap(MockURLProtocol.capturedRequests.last)
+        XCTAssertEqual(request.httpMethod, "DELETE")
+        XCTAssertEqual(request.url?.path, "/api/audiobooks/42/finished")
+        XCTAssertEqual(place.position, 1234)
+        XCTAssertFalse(place.isCompleted)
+    }
+
     // MARK: - Get Health
 
     func testGetHealthDecodes() async throws {

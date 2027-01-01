@@ -318,9 +318,10 @@ class DownloadManager: NSObject {
     }
 
     /// Update the cached position for a downloaded book.
-    func updatePosition(audiobookId: Int, position: Int) {
+    func updatePosition(audiobookId: Int, position: Int, completed: Int? = nil) {
         guard var meta = cachedMeta[audiobookId] else { return }
         meta.lastPosition = position
+        if let completed { meta.completed = completed }
         cachedMeta[audiobookId] = meta
         saveMetadata()
     }

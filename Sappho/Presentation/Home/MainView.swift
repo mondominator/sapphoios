@@ -432,13 +432,7 @@ struct MiniPlayerView: View {
 
     private var progressPercent: Double {
         if isSeeking { return seekPosition }
-        if showChapterProgress, let chapter = audioPlayer.currentChapter {
-            let chapterDuration = chapter.duration ?? (audioPlayer.duration - chapter.startTime)
-            guard chapterDuration > 0 else { return 0 }
-            return max(0, min(1, (audioPlayer.position - chapter.startTime) / chapterDuration))
-        }
-        guard audioPlayer.duration > 0 else { return 0 }
-        return audioPlayer.position / audioPlayer.duration
+        return PositionMath.fraction(elapsed: audioPlayer.position - barStart, length: barLength)
     }
 
     private var playButtonColor: Color {
@@ -452,9 +446,12 @@ struct MiniPlayerView: View {
         showChapterProgress ? audioPlayer.currentChapter?.startTime ?? 0 : 0
     }
 
-    private var barDuration: TimeInterval {
-        guard showChapterProgress, let chapter = audioPlayer.currentChapter else { return audioPlayer.duration }
-        return chapter.duration ?? (audioPlayer.duration - chapter.startTime)
+    /// Nil while unknown: dragging then does nothing.
+    private var barLength: TimeInterval? {
+        PositionMath.barLength(
+            chapter: showChapterProgress ? audioPlayer.currentChapter : nil,
+            bookLength: audioPlayer.duration
+        )
     }
 
     private func startPulsing() {
@@ -530,23 +527,20 @@ struct MiniPlayerView: View {
                     .gesture(
                         DragGesture(minimumDistance: 0)
                             .onChanged { value in
+                                guard barLength != nil else { return }
                                 isSeeking = true
                                 let percent = max(0, min(1, value.location.x / geometry.size.width))
                                 seekPosition = percent
                             }
                             .onEnded { value in
                                 let percent = max(0, min(1, value.location.x / geometry.size.width))
-                                let targetTime: Double
-                                if showChapterProgress, let chapter = audioPlayer.currentChapter {
-                                    let chapterDuration = chapter.duration ?? (audioPlayer.duration - chapter.startTime)
-                                    targetTime = chapter.startTime + percent * chapterDuration
-                                } else {
-                                    targetTime = percent * audioPlayer.duration
-                                }
-                                Task {
-                                    await audioPlayer.seek(to: targetTime)
-                                }
                                 isSeeking = false
+                                guard let target = PositionMath.seekTarget(
+                                    fraction: percent, start: barStart, length: barLength
+                                ) else { return }
+                                Task {
+                                    await audioPlayer.seek(to: target)
+                                }
                             }
                     )
                 }
@@ -555,9 +549,9 @@ struct MiniPlayerView: View {
                 .playbackPositionAccessibility(
                     label: showChapterProgress && audioPlayer.currentChapter != nil ? "Chapter position" : "Playback position",
                     position: (audioPlayer.steppedPosition ?? audioPlayer.position) - barStart,
-                    duration: barDuration
+                    duration: barLength ?? 0
                 ) { forward in
-                    audioPlayer.stepPosition(forward: forward, start: barStart, length: barDuration)
+                    audioPlayer.stepPosition(forward: forward, start: barStart, length: barLength ?? 0)
                 }
 
                 // Main content
@@ -815,15 +809,13 @@ struct MiniPlayerTimeDisplay: View {
         return position
     }
 
-    private var displayDuration: TimeInterval {
-        if showChapterProgress, let chapter = currentChapter {
-            return chapter.duration ?? (duration - chapter.startTime)
-        }
-        return duration
+    private var displayDuration: String {
+        PositionMath.barLength(chapter: showChapterProgress ? currentChapter : nil, bookLength: duration)
+            .map { formatTime($0) } ?? "--:--"
     }
 
     var body: some View {
-        Text("\(formatTime(displayPosition)) / \(formatTime(displayDuration))")
+        Text("\(formatTime(displayPosition)) / \(displayDuration)")
             .font(.sapphoTiny)
             .foregroundColor(isPlaying
                 ? Color.sapphoPrimaryLight
