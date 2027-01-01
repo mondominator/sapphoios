@@ -617,7 +617,7 @@ class AudioPlayerService: NSObject {
         }
         // Picked another place meanwhile: that one counts.
         guard let question = placeQuestion, changes == placeChanges else { return }
-        switch answer(to: question, position: Int(position), isPaused: !isPlaying, server: fresh) {
+        switch answer(to: question, position: Int(place), isPaused: !isPlaying, server: fresh) {
         case .stay:
             placeQuestion = nil
             if let account = api.accountKey {
@@ -1016,7 +1016,7 @@ class AudioPlayerService: NSObject {
         guard !didStartRestore else { return }
         didStartRestore = true
         if let account = api?.accountKey {
-            _ = account
+            progressStore.queueUnsent(account: account)
             syncPendingProgress()
         }
         let audiobookId = UserDefaults.standard.integer(forKey: Self.lastAudiobookIdKey)
@@ -1187,7 +1187,7 @@ class AudioPlayerService: NSObject {
     private func briefly<T>(
         _ api: SapphoAPI, account: String, _ work: @escaping @MainActor () async throws -> T
     ) async throws -> T {
-        try await api.asOneJob(account: account, work)
+        try await Deadline.run(seconds: sendDeadline) { try await api.asOneJob(account: account, work) }
     }
 
     private func syncProgressToServer() {
@@ -1248,11 +1248,11 @@ class AudioPlayerService: NSObject {
         let isConfirmed = currentAudiobook?.id == id && placeQuestion == nil && placeChanges == save.changes
         var book: Audiobook?
         if let question = save.question, !isConfirmed {
-            let fresh = try await api.getAudiobook(id: id)
+            let fresh = try await Deadline.run(seconds: answerDeadline) { try await api.getAudiobook(id: id) }
             // Where they are by now.
             let isLoaded = currentAudiobook?.id == id
             let place = answer(
-                to: question, position: save.position,
+                to: question, position: isLoaded ? Int(self.place) : save.position,
                 isPaused: !isLoaded || !isPlaying, server: fresh
             )
             guard place == .stay else { return (place, fresh) }
@@ -1309,6 +1309,8 @@ class AudioPlayerService: NSObject {
     /// For logout: the place here, and what still waits for the server.
     private func sendEverything(wasListening: Bool) async {
         await syncProgressNow(wasListening: wasListening)
+        syncPendingProgress()
+        await lastRequest?()
     }
 
     private func networkReturned() {
@@ -1324,6 +1326,7 @@ class AudioPlayerService: NSObject {
         // The place the listener set off from decides, not the one that waits.
         if currentAudiobook?.id == audiobookId, placeQuestion != nil {
             await askServer()
+            guard placeQuestion == nil else { return }
         }
         // Logged out (or switched account) meanwhile, or sent already.
         guard api.isSignedIn, api.accountKey == account,
@@ -1360,6 +1363,7 @@ class AudioPlayerService: NSObject {
             // queued for the next attempt.
             guard case let .httpError(statusCode, _, _) = error else { return }
             guard statusCode == 404 || statusCode == 410 else {
+                refusedAt[audiobookId] = Date()
                 return
             }
             print("Dropped pending progress for audiobook \(audiobookId): server returned \(statusCode)")
@@ -1434,7 +1438,7 @@ class AudioPlayerService: NSObject {
                     self.forgetPlace(audiobookId: audiobookId, account: account)
                 }
             }
-        } catch APIError.networkError where askedAt > Date() {
+        } catch APIError.networkError {
             guard listener != nil, api?.accountKey == listener else { throw APIError.notAuthenticated }
             waits = true
         }
@@ -1674,7 +1678,6 @@ class AudioPlayerService: NSObject {
 
     /// The skip lengths on the lock screen and in the car.
     func updateSkipIntervals() {
-        guard MPRemoteCommandCenter.shared().skipForwardCommand.preferredIntervals.isEmpty else { return }
         let commandCenter = MPRemoteCommandCenter.shared()
         let skipForward = UserDefaults.standard.integer(forKey: "skipForwardSeconds")
         let skipBackward = UserDefaults.standard.integer(forKey: "skipBackwardSeconds")

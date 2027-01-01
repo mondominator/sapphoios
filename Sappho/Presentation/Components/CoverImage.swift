@@ -40,7 +40,7 @@ final class ImageCache: @unchecked Sendable {
         memory.setObject(image, forKey: key as NSString, cost: cost)
         // Write to disk in background
         let file = diskURL.appendingPathComponent(diskKey(for: key))
-        DispatchQueue.global(qos: .utility).async {
+        disk.async {
             if let data = image.jpegData(compressionQuality: 0.85) {
                 try? data.write(to: file, options: .atomic)
             }
