@@ -1566,6 +1566,7 @@ struct MetadataItem: View {
 // MARK: - Add to Collection Sheet
 struct AddToCollectionSheet: View {
     @Environment(\.sapphoAPI) private var api
+    @Environment(AuthRepository.self) private var authRepository
     @Environment(\.dismiss) private var dismiss
     let audiobookId: Int
     @Binding var collectionsForBook: [CollectionForBook]
@@ -1573,12 +1574,16 @@ struct AddToCollectionSheet: View {
     @State private var allCollections: [Collection] = []
     @State private var isLoading = true
 
+    private var choices: [CollectionChoice] {
+        CollectionAccess.choices(allCollections, forBook: collectionsForBook, isAdmin: authRepository.isAdmin)
+    }
+
     var body: some View {
         NavigationStack {
             Group {
                 if isLoading {
                     LoadingView()
-                } else if allCollections.isEmpty {
+                } else if choices.isEmpty {
                     VStack(spacing: 16) {
                         EmptyStateView(
                             icon: "folder",
@@ -1588,8 +1593,9 @@ struct AddToCollectionSheet: View {
                     }
                 } else {
                     List {
-                        ForEach(allCollections) { collection in
-                            let isInCollection = collectionsForBook.first { $0.id == collection.id }?.isInCollection ?? false
+                        ForEach(choices) { choice in
+                            let collection = choice.collection
+                            let isInCollection = choice.containsBook
 
                             Button {
                                 Task {
@@ -1622,6 +1628,8 @@ struct AddToCollectionSheet: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .disabled(!choice.canChange)
+                            .opacity(choice.canChange ? 1 : 0.5)
                             .accessibilityLabel(SpokenText.collection(collection))
                             .accessibilityValue(isInCollection ? "Contains this book" : "")
                             .accessibilityAddTraits(isInCollection ? [.isToggle, .isSelected] : .isToggle)

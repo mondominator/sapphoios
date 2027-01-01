@@ -650,9 +650,15 @@ class SapphoAPI {
         try await request("api/collections/\(id)")
     }
 
-    func createCollection(name: String, description: String? = nil, isPublic: Bool = false) async throws -> Collection {
-        let body = CreateCollectionRequest(name: name, description: description, isPublic: isPublic)
+    /// `allowAdds`: whether others may add books to it while it is public.
+    func createCollection(name: String, description: String? = nil, isPublic: Bool = false, allowAdds: Bool? = nil) async throws -> Collection {
+        let body = CollectionRequest(name: name, description: description, isPublic: isPublic, allowAdds: allowAdds)
         return try await request("api/collections", method: "POST", body: body)
+    }
+
+    func updateCollection(id: Int, name: String, description: String?, isPublic: Bool, allowAdds: Bool?) async throws {
+        let body = CollectionRequest(name: name, description: description, isPublic: isPublic, allowAdds: allowAdds)
+        try await requestVoid("api/collections/\(id)", method: "PUT", body: body)
     }
 
     func deleteCollection(id: Int) async throws {
@@ -1170,14 +1176,17 @@ private struct RatingRequest: Codable {
     let review: String?
 }
 
-private struct CreateCollectionRequest: Codable {
+/// A nil value is left out of the JSON.
+private struct CollectionRequest: Codable {
     let name: String
     let description: String?
     let isPublic: Bool
+    let allowAdds: Bool?
 
     enum CodingKeys: String, CodingKey {
         case name, description
         case isPublic = "is_public"
+        case allowAdds = "allow_adds"
     }
 }
 

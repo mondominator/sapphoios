@@ -50,6 +50,9 @@ struct Audiobook: Codable, Identifiable, Hashable {
     /// right now (its linked server is offline, or a local file is missing).
     /// Nil when the server doesn't send it (older servers): treat as available.
     let available: Bool?
+    /// Only for a book in `GET /api/collections/{id}`: whether this person may
+    /// take it out of that collection. Nil from older servers.
+    private(set) var canRemove: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, title, subtitle, author, narrator, series, duration, genre, tags
@@ -73,6 +76,7 @@ struct Audiobook: Codable, Identifiable, Hashable {
         case fileSize = "file_size"
         case filePath = "file_path"
         case source, available
+        case canRemove = "can_remove"
     }
 
     init(from decoder: Decoder) throws {
@@ -146,6 +150,7 @@ struct Audiobook: Codable, Identifiable, Hashable {
             fileSize = nil
         }
         filePath = try? container.decodeIfPresent(String.self, forKey: .filePath)
+        canRemove = try? container.decodeIfPresent(Int.self, forKey: .canRemove)
 
         // Linked servers (server 0.16+). Both are optional and tolerant: a
         // malformed value must not make the whole book list fail to decode.
@@ -655,6 +660,10 @@ struct Collection: Codable, Identifiable {
     let bookIds: [Int]?
     let isPublic: Int?
     let isOwner: Int?
+    /// The owner's setting: others may add books. Nil from older servers.
+    let allowAdds: Int?
+    /// Whether this person may add books. Nil from older servers.
+    let canAdd: Int?
     let creatorUsername: String?
     let createdAt: String?
     let updatedAt: String?
@@ -667,6 +676,8 @@ struct Collection: Codable, Identifiable {
         case bookIds = "book_ids"
         case isPublic = "is_public"
         case isOwner = "is_owner"
+        case allowAdds = "allow_adds"
+        case canAdd = "can_add"
         case creatorUsername = "creator_username"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
@@ -850,6 +861,10 @@ struct CollectionDetail: Codable, Identifiable {
     let userId: Int
     let isPublic: Int?
     let isOwner: Int?
+    /// The owner's setting: others may add books. Nil from older servers.
+    let allowAdds: Int?
+    /// Whether this person may add books. Nil from older servers.
+    let canAdd: Int?
     let creatorUsername: String?
     let createdAt: String?
     let updatedAt: String?
@@ -860,6 +875,8 @@ struct CollectionDetail: Codable, Identifiable {
         case userId = "user_id"
         case isPublic = "is_public"
         case isOwner = "is_owner"
+        case allowAdds = "allow_adds"
+        case canAdd = "can_add"
         case creatorUsername = "creator_username"
         case createdAt = "created_at"
         case updatedAt = "updated_at"
@@ -870,7 +887,7 @@ extension CollectionDetail {
     var summary: Collection {
         Collection(id: id, name: name, description: description, userId: userId, bookCount: books.count,
                    firstCover: nil, bookIds: nil, isPublic: isPublic, isOwner: isOwner,
-                   creatorUsername: creatorUsername, createdAt: createdAt, updatedAt: updatedAt)
+                   allowAdds: allowAdds, canAdd: canAdd, creatorUsername: creatorUsername, createdAt: createdAt, updatedAt: updatedAt)
     }
 }
 
@@ -883,6 +900,10 @@ struct CollectionForBook: Codable, Identifiable {
     let creatorUsername: String?
     let containsBook: Int
     let isOwner: Int?
+    let allowAdds: Int?
+    let canAdd: Int?
+    /// Whether this person may take the book out of this collection.
+    let canRemove: Int?
 
     enum CodingKeys: String, CodingKey {
         case id, name
@@ -891,10 +912,79 @@ struct CollectionForBook: Codable, Identifiable {
         case creatorUsername = "creator_username"
         case containsBook = "contains_book"
         case isOwner = "is_owner"
+        case allowAdds = "allow_adds"
+        case canAdd = "can_add"
+        case canRemove = "can_remove"
     }
 
     var isInCollection: Bool {
         containsBook == 1
+    }
+}
+
+// MARK: - Who may change a collection
+
+/// A line of the "Add to Collection" list.
+struct CollectionChoice: Identifiable {
+    let collection: Collection
+    let containsBook: Bool
+    /// False for a book this person may not take out again.
+    let canChange: Bool
+
+    var id: Int { collection.id }
+}
+
+enum CollectionAccess {
+    /// What the server allows. An older server does not say: then the owner
+    /// and admins may change a collection, and nobody else.
+    static func isAllowed(_ flag: Int?, isOwner: Int?, isAdmin: Bool) -> Bool {
+        flag.map { $0 == 1 } ?? (isOwner == 1 || isAdmin)
+    }
+
+    /// The collections this person can add the book to, and those it is in.
+    static func choices(_ collections: [Collection], forBook: [CollectionForBook], isAdmin: Bool) -> [CollectionChoice] {
+        collections.compactMap { collection in
+            if let entry = forBook.first(where: { $0.id == collection.id }), entry.isInCollection {
+                let canRemove = isAllowed(entry.canRemove, isOwner: entry.isOwner ?? collection.isOwner, isAdmin: isAdmin)
+                return CollectionChoice(collection: collection, containsBook: true, canChange: canRemove)
+            }
+            guard isAllowed(collection.canAdd, isOwner: collection.isOwner, isAdmin: isAdmin) else { return nil }
+            return CollectionChoice(collection: collection, containsBook: false, canChange: true)
+        }
+    }
+
+    /// Nil for a private collection, and when an older server does not say.
+    static func label(isPublic: Int?, allowAdds: Int?) -> String? {
+        guard isPublic == 1, let allowAdds else { return nil }
+        return allowAdds == 1 ? "Public · anyone can add" : "Public · read only"
+    }
+}
+
+/// What is filled in to make a collection, or to change `stored`.
+struct CollectionForm {
+    var name: String
+    var description: String
+    var isPublic: Bool
+    /// On for a collection that is only now made public.
+    var allowAdds: Bool
+    private let stored: CollectionDetail?
+
+    init(editing stored: CollectionDetail? = nil) {
+        self.stored = stored
+        name = stored?.name ?? ""
+        description = stored?.description ?? ""
+        isPublic = stored?.isPublic == 1
+        allowAdds = stored?.isPublic == 1 ? stored?.allowAdds == 1 : true
+    }
+
+    /// An emptied description is sent empty; one that never was is left out.
+    var descriptionToSend: String? {
+        description.isEmpty && stored?.description == nil ? nil : description
+    }
+
+    /// The switch is hidden while the collection is private: nothing changes then.
+    var allowAddsToSend: Bool? {
+        isPublic ? allowAdds : stored?.allowAdds.map { $0 == 1 }
     }
 }
 

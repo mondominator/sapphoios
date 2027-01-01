@@ -4,12 +4,7 @@ struct CollectionsListView: View {
     @Environment(\.sapphoAPI) private var api
     @State private var collections: [Collection] = []
     @State private var load = ListLoadState()
-    /// A failed create/delete. Shown as an alert so it is seen over a loaded list.
-    @State private var actionError: String?
     @State private var showCreateSheet = false
-    @State private var newCollectionName = ""
-    @State private var newCollectionDescription = ""
-    @State private var newCollectionIsPublic = false
     @State private var wishlist = WishlistStore()
     @State private var showCreateWishlist = false
 
@@ -81,31 +76,10 @@ struct CollectionsListView: View {
         }
         .background(Color.sapphoBackground)
         .sheet(isPresented: $showCreateSheet) {
-            CreateCollectionSheet(
-                name: $newCollectionName,
-                description: $newCollectionDescription,
-                isPublic: $newCollectionIsPublic,
-                onCreate: {
-                    Task {
-                        await createCollection()
-                    }
-                },
-                onCancel: {
-                    resetCreateForm()
-                    showCreateSheet = false
-                }
-            )
+            CollectionFormSheet(onSave: createCollection)
         }
         .sheet(isPresented: $showCreateWishlist) {
             WishlistSettingsSheet(store: wishlist)
-        }
-        .alert("Something went wrong", isPresented: Binding(
-            get: { actionError != nil },
-            set: { if !$0 { actionError = nil } }
-        )) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text(actionError ?? "")
         }
         .task {
             await loadData()
@@ -127,27 +101,14 @@ struct CollectionsListView: View {
         load.end()
     }
 
-    private func createCollection() async {
-        guard !newCollectionName.isEmpty else { return }
-
-        do {
-            let _ = try await api?.createCollection(
-                name: newCollectionName,
-                description: newCollectionDescription.isEmpty ? nil : newCollectionDescription,
-                isPublic: newCollectionIsPublic
-            )
-            resetCreateForm()
-            showCreateSheet = false
-            await loadData()
-        } catch {
-            actionError = error.localizedDescription
-        }
-    }
-
-    private func resetCreateForm() {
-        newCollectionName = ""
-        newCollectionDescription = ""
-        newCollectionIsPublic = false
+    private func createCollection(_ form: CollectionForm) async throws {
+        _ = try await api?.createCollection(
+            name: form.name,
+            description: form.descriptionToSend,
+            isPublic: form.isPublic,
+            allowAdds: form.allowAddsToSend
+        )
+        Task { await loadData() }
     }
 }
 
@@ -269,60 +230,110 @@ struct CollectionCard: View {
     }
 }
 
-struct CreateCollectionSheet: View {
-    @Binding var name: String
-    @Binding var description: String
-    @Binding var isPublic: Bool
-    let onCreate: () -> Void
-    let onCancel: () -> Void
+/// Makes a collection, or changes the one `editing`.
+struct CollectionFormSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    private let isNew: Bool
+    /// Only the owner decides who sees the collection and who adds to it.
+    private let isOwner: Bool
+    private let onSave: @MainActor (CollectionForm) async throws -> Void
+
+    @State private var form: CollectionForm
+    @State private var isSaving = false
+    @State private var error: String?
+
+    init(editing stored: CollectionDetail? = nil, onSave: @escaping @MainActor (CollectionForm) async throws -> Void) {
+        isNew = stored == nil
+        isOwner = stored == nil || stored?.isOwner == 1
+        self.onSave = onSave
+        _form = State(initialValue: CollectionForm(editing: stored))
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    TextField("Collection Name", text: $name)
+                    TextField("Collection Name", text: $form.name)
                         .accessibilityLabel("Collection Name")
-                    TextField("Description (optional)", text: $description, axis: .vertical)
+                    TextField("Description (optional)", text: $form.description, axis: .vertical)
                         .accessibilityLabel("Description, optional")
                         .lineLimit(3...6)
                 }
 
-                Section {
-                    Toggle("Public Collection", isOn: $isPublic)
-                } footer: {
-                    Text("Public collections can be viewed by other users.")
+                if isOwner {
+                    Section {
+                        Toggle("Public Collection", isOn: $form.isPublic)
+                    } footer: {
+                        Text("Public collections can be viewed by other users.")
+                    }
+
+                    if form.isPublic {
+                        Section {
+                            Toggle("Let others add books", isOn: $form.allowAdds)
+                        } footer: {
+                            Text(form.allowAdds
+                                ? "Everyone can add books and remove the ones they added"
+                                : "Everyone can see it, only you can change it")
+                        }
+                    }
+                }
+
+                if let error {
+                    Section {
+                        Text(error)
+                            .font(.sapphoDetail)
+                            .foregroundColor(.sapphoError)
+                            .announces(error)
+                    }
                 }
             }
             .scrollContentBackground(.hidden)
             .background(Color.sapphoBackground)
-            .navigationTitle("New Collection")
+            .navigationTitle(isNew ? "New Collection" : "Edit Collection")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(Color.sapphoSurface, for: .navigationBar)
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel", action: onCancel)
+                    Button("Cancel") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Create", action: onCreate)
-                        .disabled(name.isEmpty)
+                    Button(isNew ? "Create" : "Save") {
+                        Task { await save() }
+                    }
+                    .disabled(form.name.isEmpty || isSaving)
                 }
             }
         }
-        .adaptiveDetent(.medium)
+        .presentationDetents([.medium, .large])
+    }
+
+    private func save() async {
+        isSaving = true
+        defer { isSaving = false }
+        error = nil
+        do {
+            try await onSave(form)
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }
 
 struct CollectionDetailView: View {
     @Environment(\.sapphoAPI) private var api
     @Environment(\.dismiss) private var dismiss
+    @Environment(AuthRepository.self) private var authRepository
     let collection: Collection
 
     @State private var collectionDetail: CollectionDetail?
     @State private var load = ListLoadState()
-    /// A failed create/delete. Shown as an alert so it is seen over a loaded list.
+    /// A failed delete/remove. Shown as an alert so it is seen over a loaded list.
     @State private var actionError: String?
     @State private var showDeleteAlert = false
+    @State private var showEditSheet = false
+    @State private var bookToRemove: Audiobook?
 
     var body: some View {
         Group {
@@ -334,21 +345,35 @@ struct CollectionDetailView: View {
                 }
             } else if let detail = collectionDetail {
                 if detail.books.isEmpty {
-                    EmptyStateView(
-                        icon: "folder",
-                        title: "Empty Collection",
-                        message: "Add audiobooks to this collection from the book detail page."
-                    )
+                    VStack(spacing: 16) {
+                        accessLabel(detail)
+                            .padding(.top, 16)
+                        EmptyStateView(
+                            icon: "folder",
+                            title: "Empty Collection",
+                            message: "Add audiobooks to this collection from the book detail page."
+                        )
+                    }
                 } else {
                     ScrollView {
                         LazyVStack(spacing: 12) {
+                            accessLabel(detail)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
                             ForEach(detail.books) { audiobook in
-                                NavigationLink {
-                                    AudiobookDetailView(audiobook: audiobook)
-                                } label: {
-                                    BookListItem(audiobook: audiobook)
+                                HStack(spacing: 4) {
+                                    NavigationLink {
+                                        AudiobookDetailView(audiobook: audiobook)
+                                    } label: {
+                                        BookListItem(audiobook: audiobook)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    if CollectionAccess.isAllowed(audiobook.canRemove, isOwner: detail.isOwner,
+                                                                  isAdmin: authRepository.isAdmin) {
+                                        removeButton(audiobook)
+                                    }
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
                         .padding(16)
@@ -358,14 +383,20 @@ struct CollectionDetailView: View {
             }
         }
         .background(Color.sapphoBackground)
-        .navigationTitle(collection.name)
+        .navigationTitle(collectionDetail?.name ?? collection.name)
         .navigationBarTitleDisplayMode(.large)
         .toolbarBackground(Color.sapphoBackground, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
         .toolbar {
-            if collection.isOwner == 1 {
+            if collection.isOwner == 1 || authRepository.isAdmin {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
+                        Button {
+                            showEditSheet = true
+                        } label: {
+                            Label("Edit Collection", systemImage: "pencil")
+                        }
+                        .disabled(collectionDetail == nil)
                         Button(role: .destructive) {
                             showDeleteAlert = true
                         } label: {
@@ -377,6 +408,20 @@ struct CollectionDetailView: View {
                     }
                 }
             }
+        }
+        .sheet(isPresented: $showEditSheet) {
+            CollectionFormSheet(editing: collectionDetail, onSave: saveCollection)
+        }
+        .alert("Remove from Collection?", isPresented: Binding(
+            get: { bookToRemove != nil },
+            set: { if !$0 { bookToRemove = nil } }
+        ), presenting: bookToRemove) { audiobook in
+            Button("Cancel", role: .cancel) { }
+            Button("Remove", role: .destructive) {
+                Task { await remove(audiobook) }
+            }
+        } message: { audiobook in
+            Text("\"\(audiobook.title)\" stays in the library.")
         }
         .alert("Delete Collection?", isPresented: $showDeleteAlert) {
             Button("Cancel", role: .cancel) { }
@@ -411,6 +456,49 @@ struct CollectionDetailView: View {
         }
 
         load.end()
+    }
+
+    @ViewBuilder
+    private func accessLabel(_ detail: CollectionDetail) -> some View {
+        if let label = CollectionAccess.label(isPublic: detail.isPublic, allowAdds: detail.allowAdds) {
+            Text(label)
+                .font(.sapphoSmall)
+                .foregroundColor(.sapphoTextMuted)
+        }
+    }
+
+    private func removeButton(_ audiobook: Audiobook) -> some View {
+        Button {
+            bookToRemove = audiobook
+        } label: {
+            Image(systemName: "minus.circle")
+                .font(.sapphoIconSmall)
+                .foregroundColor(.sapphoError)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Remove \(audiobook.title) from the collection")
+    }
+
+    private func saveCollection(_ form: CollectionForm) async throws {
+        try await api?.updateCollection(
+            id: collection.id,
+            name: form.name,
+            description: form.descriptionToSend,
+            isPublic: form.isPublic,
+            allowAdds: form.allowAddsToSend
+        )
+        Task { await loadData() }
+    }
+
+    private func remove(_ audiobook: Audiobook) async {
+        do {
+            try await api?.removeFromCollection(collectionId: collection.id, audiobookId: audiobook.id)
+            await loadData()
+        } catch {
+            actionError = error.localizedDescription
+        }
     }
 
     private func deleteCollection() async {
