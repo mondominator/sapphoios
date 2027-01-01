@@ -125,6 +125,8 @@ class AudioPlayerService: NSObject {
     var trustedPause = PlacePolicy.trustedPause
     /// How long to wait for the server's place. Injectable for tests.
     var answerDeadline: TimeInterval = 8
+    /// For a place on its way: what is asked for next waits behind it.
+    var sendDeadline: TimeInterval = 15
     private let syncThreshold: Int = 20 // Sync every 20 seconds (matching Android)
     private var lastSavePosition: Int = 0
 
@@ -1180,6 +1182,14 @@ class AudioPlayerService: NSObject {
         return task
     }
 
+    /// One that is given up waits in the queue, and may have arrived
+    /// (`PlaceClaim.pending`).
+    private func briefly<T>(
+        _ api: SapphoAPI, account: String, _ work: @escaping @MainActor () async throws -> T
+    ) async throws -> T {
+        try await Deadline.run(seconds: sendDeadline) { try await api.asOneJob(account: account, work) }
+    }
+
     private func syncProgressToServer() {
         // Capture the account now: if this request fails after a logout, the
         // retry entry must belong to the account that made it, never to
@@ -1194,7 +1204,7 @@ class AudioPlayerService: NSObject {
         guard newestPlace[id] == save.number else { return }
         defer { placesOnTheirWay[id] = nil }
         do {
-            let (answer, book) = try await api.asOneJob(account: save.account) {
+            let (answer, book) = try await briefly(api, account: save.account) {
                 try await self.deliver(save, api: api)
             }
             let isNewest = newestPlace[id] == save.number
@@ -1322,7 +1332,7 @@ class AudioPlayerService: NSObject {
         guard api.isSignedIn, api.accountKey == account,
               let position = progressStore.pending(account: account)[audiobookId] else { return }
         do {
-            try await api.asOneJob(account: account) {
+            try await briefly(api, account: account) {
                 try await self.sendPendingFinish(of: audiobookId, account: account, api: api)
                 // 0 is a finish with nothing heard since.
                 guard position > 0 else { return }
@@ -1829,7 +1839,7 @@ class AudioPlayerService: NSObject {
         guard let account else { return }
         inOrder {
             do {
-                try await api.asOneJob(account: account) {
+                try await self.briefly(api, account: account) {
                     try await api.markFinished(audiobookId: audiobook.id)
                 }
                 store.removePending(account: account, audiobookId: audiobook.id)

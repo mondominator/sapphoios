@@ -1034,4 +1034,17 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(MockURLProtocol.capturedRequests.filter { $0.url!.path.hasSuffix("audiobooks/7") }.count, 1)
         XCTAssertEqual(store.pending(account: account), [7: 1200], "it is kept")
     }
+
+    func testClearingDoesNotWaitLongForAPlaceOnItsWay() async throws {
+        try await loadPaused()
+        player.sendDeadline = 0.5
+        MockURLProtocol.delay = { $0.httpMethod == "POST" ? 6 : 0 }
+        await player.seek(to: 3700)
+        try await settle()
+        let start = Date()
+        try await player.clearProgress(audiobookId: bookId)
+        XCTAssertLessThan(Date().timeIntervalSince(start), 3)
+        XCTAssertEqual(store.pending(account: account), [:])
+        XCTAssertNil(try book(serverBook!).progress)
+    }
 }
