@@ -985,4 +985,18 @@ final class KeepYourPlaceTests: XCTestCase {
         player.skipForward(seconds: 30)
         try await wait("the queue") { store.pending(account: account)[bookId] == 3630 }
     }
+
+    func testAPlaceFromBeforeTheAppWasKilledIsSentAtTheStart() async throws {
+        store.serverHas(20, account: account, audiobookId: bookId)
+        store.saveLocal(account: account, audiobookId: bookId, position: 30)
+        store.serverHas(50, account: account, audiobookId: 7)
+        store.saveLocal(account: account, audiobookId: 7, position: 50)
+        serverBook = bookJSON(20, secondsAgo: 600)
+        await player.restoreLastPlayed()
+        try await wait("the place") { !sent.isEmpty }
+        try await settle()
+        XCTAssertEqual(sent, ["30 0 false"])
+        XCTAssertFalse(store.isUnsent(account: account, audiobookId: bookId))
+        XCTAssertNil(MockURLProtocol.capturedRequests.first { $0.url!.path.hasSuffix("audiobooks/7") }, "the server has that one")
+    }
 }

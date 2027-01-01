@@ -1009,6 +1009,10 @@ class AudioPlayerService: NSObject {
         // first; with the phone locked, the SwiftUI scene may never appear).
         guard !didStartRestore else { return }
         didStartRestore = true
+        if let account = api?.accountKey {
+            progressStore.queueUnsent(account: account)
+            syncPendingProgress()
+        }
         let audiobookId = UserDefaults.standard.integer(forKey: Self.lastAudiobookIdKey)
         guard audiobookId > 0, let api = api else { return }
 

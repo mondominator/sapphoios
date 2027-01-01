@@ -63,6 +63,16 @@ final class ProgressStore {
         return !PlacePolicy.isSame(local.position, known.position)
     }
 
+    /// For a start after the app was killed while playing: a place the server
+    /// was not told about waits in the queue from now on.
+    func queueUnsent(account: String) {
+        for (id, local) in localTable[account] ?? [:] {
+            guard let id = Int(id), local.position >= PlacePolicy.firstSavedPlace, pending(account: account)[id] == nil,
+                  isUnsent(account: account, audiobookId: id) else { continue }
+            savePending(account: account, audiobookId: id, position: local.position, at: Date(timeIntervalSince1970: local.updatedAt))
+        }
+    }
+
     // MARK: Pending (offline) queue
 
     func pending(account: String) -> [Int: Int] {
