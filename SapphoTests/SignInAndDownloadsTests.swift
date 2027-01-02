@@ -505,7 +505,8 @@ final class SignInAndDownloadsTests: XCTestCase {
 
     func testABrokenOffDownloadGoesOnAfterTheAppWasClosed() async throws {
         signIn(1)
-        end(try await asking(), NSURLErrorNetworkConnectionLost)
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost)
 
         serverAnswers(200, audio)
         signIn(2)
@@ -551,7 +552,8 @@ final class SignInAndDownloadsTests: XCTestCase {
     /// Resume data that is of no use: once more from the beginning.
     func testADownloadThatCannotGoOnStartsOver() async throws {
         signIn(1)
-        end(try await asking(), NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: partial])
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: partial])
         serverAnswers(200, audio)
         let manager = launch()
         manager.continueBrokenOff()
@@ -560,7 +562,8 @@ final class SignInAndDownloadsTests: XCTestCase {
 
     func testAFullDiskIsNotTriedAgainAtEachStart() async throws {
         signIn(1)
-        end(try await asking(), NSURLErrorCannotWriteToFile)
+        let before = try await asking()
+        end(before, NSURLErrorCannotWriteToFile)
         let manager = launch()
         manager.continueBrokenOff()
         XCTAssertNil(manager.downloads[7])
