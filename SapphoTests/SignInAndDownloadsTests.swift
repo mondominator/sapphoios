@@ -47,7 +47,8 @@ final class SignInAndDownloadsTests: XCTestCase {
     private func serverAnswers(_ status: Int = 200, _ body: Data = Data("{}".utf8), meanwhile: ((URLRequest) -> Void)? = nil) {
         MockURLProtocol.requestHandler = { request in
             meanwhile?(request)
-            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, body)
+            guard let url = request.url else { throw URLError(.unsupportedURL) }
+            return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, body)
         }
     }
 
@@ -482,6 +483,111 @@ final class SignInAndDownloadsTests: XCTestCase {
         breakOff("7|\(auth.accountKey!)", manager)
         XCTAssertEqual(manager.resumeDataByBook[7], partial)
         guard case .failed = manager.downloads[7] else { return XCTFail("not shown as failed") }
+    }
+
+    /// A book that is being downloaded, and nothing arrives.
+    private func asking() async throws -> DownloadManager {
+        let manager = DownloadManager(root: root, configuration: {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [SilentServer.self]
+            return configuration
+        })
+        manager.configure(api: api)
+        manager.download(audiobook: Audiobook(id: 7, title: "Tin Harbour"))
+        try await Task.sleep(for: .milliseconds(200))
+        return manager
+    }
+
+    private func end(_ manager: DownloadManager, _ code: Int, _ userInfo: [String: Any] = [:]) {
+        let task = URLSession.shared.downloadTask(with: server)
+        task.taskDescription = "7|\(auth.accountKey!)"
+        manager.urlSession(.shared, task: task, didCompleteWithError: NSError(domain: NSURLErrorDomain, code: code, userInfo: userInfo))
+    }
+
+    func testABrokenOffDownloadGoesOnAfterTheAppWasClosed() async throws {
+        signIn(1)
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost)
+
+        serverAnswers(200, audio)
+        signIn(2)
+        let other = launch()
+        other.continueBrokenOff()
+        XCTAssertNil(other.downloads[7], "somebody else's")
+
+        signIn(1)
+        let manager = launch()
+        XCTAssertEqual(titles(manager), [])
+        manager.continueBrokenOff()
+        try await wait("the download") { manager.isDownloaded(7) }
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.path).filter { $0.contains("brokenoff") }, [])
+    }
+
+    /// Resume data has the sign-in in it.
+    func testTheSignInIsNotWrittenDown() async throws {
+        signIn(1)
+        let secret = Data("Bearer token-1".utf8)
+        let manager = try await asking()
+        end(manager, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: secret])
+        let name = try XCTUnwrap(FileManager.default.subpathsOfDirectory(atPath: root.path).first { $0.contains("brokenoff") })
+        let file = root.appendingPathComponent(name)
+        XCTAssertFalse(try Data(contentsOf: file).isEmpty)
+        XCTAssertNil(try Data(contentsOf: file).range(of: secret))
+        signIn(2)
+        XCTAssertEqual(try Data(contentsOf: file), Data(), "gone when they sign out")
+    }
+
+    /// The system reports it at the next start.
+    func testADownloadEndedBySwipingTheAppAwayGoesOn() async throws {
+        signIn(1)
+        _ = try await asking()
+        serverAnswers(200, audio)
+        let manager = launch()
+        end(manager, NSURLErrorCancelled, [
+            NSURLErrorBackgroundTaskCancelledReasonKey: NSURLErrorCancelledReasonUserForceQuitApplication
+        ])
+        try await wait("the download") { manager.isDownloaded(7) }
+    }
+
+    /// Resume data that is of no use: once more from the beginning.
+    func testADownloadThatCannotGoOnStartsOver() async throws {
+        let nothing = try PropertyListSerialization.data(fromPropertyList: [String: Any](), format: .xml, options: 0)
+        try await startsOver(with: nothing)
+    }
+
+    /// The system would crash on it.
+    func testDamagedResumeDataStartsOver() async throws {
+        try await startsOver(with: partial)
+    }
+
+    private func startsOver(with resumeData: Data) async throws {
+        signIn(1)
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: resumeData])
+        serverAnswers(200, audio)
+        let manager = launch()
+        manager.continueBrokenOff()
+        try await wait("the download") { manager.isDownloaded(7) }
+    }
+
+    func testAFullDiskIsNotTriedAgainAtEachStart() async throws {
+        signIn(1)
+        let before = try await asking()
+        end(before, NSURLErrorCannotWriteToFile)
+        let manager = launch()
+        manager.continueBrokenOff()
+        XCTAssertNil(manager.downloads[7])
+    }
+
+    func testACancelledDownloadStaysCancelled() async throws {
+        signIn(1)
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost)
+        before.cancelDownload(audiobookId: 7)
+        let manager = launch()
+        manager.continueBrokenOff()
+        XCTAssertNil(manager.downloads[7])
     }
 
     /// Written next to the old list and then put in its place, so that there is

@@ -1330,7 +1330,7 @@ struct AudiobookDetailView: View {
 
     private func markFinished() async {
         do {
-            try await audioPlayer.markFinished(audiobookId: displayBook.id)
+            try await audioPlayer.markFinished(audiobookId: displayBook.id, shown: displayBook.progress)
             // Right at once, also if the refresh below fails.
             var book = displayBook
             book.progress = Progress(position: 0, completed: 1)
@@ -1344,7 +1344,7 @@ struct AudiobookDetailView: View {
 
     private func markNotFinished() async {
         do {
-            let place = try await audioPlayer.markNotFinished(audiobookId: displayBook.id)
+            let place = try await audioPlayer.markNotFinished(audiobookId: displayBook.id, shown: displayBook.progress)
             // Right at once, also if the refresh below fails.
             var book = displayBook
             book.progress = place
@@ -1358,7 +1358,7 @@ struct AudiobookDetailView: View {
 
     private func clearProgress() async {
         do {
-            try await audioPlayer.clearProgress(audiobookId: displayBook.id)
+            try await audioPlayer.clearProgress(audiobookId: displayBook.id, shown: displayBook.progress)
             // Right at once, also if the refresh below fails.
             var book = displayBook
             book.progress = nil

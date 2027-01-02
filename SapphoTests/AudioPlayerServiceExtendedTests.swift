@@ -464,6 +464,12 @@ final class KeepYourPlaceTests: XCTestCase {
                 self.sentPlaces.withLock { $0.append(place) }
             }
             guard let book = self.serverBook else { throw URLError(.notConnectedToInternet) }
+            if request.httpMethod == "DELETE" { self.sentPlaces.withLock { $0.append("DELETE " + request.url!.lastPathComponent) } }
+            if request.url!.path == path + "/finished" {
+                self.serverBook = self.bookJSON(1200, secondsAgo: -1)
+                let answer = Data(#"{"position":1200,"completed":0}"#.utf8)
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, answer)
+            }
             if isPlace, request.httpMethod == "DELETE" {
                 self.serverBook = self.clearedBook
             } else if isPlace, request.httpMethod == "POST" {
@@ -627,7 +633,7 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(store.pending(account: account), [:])
         player.stop()
         try await settle()
-        XCTAssertEqual(sent, [])
+        XCTAssertEqual(sent, ["DELETE progress"])
 
         // Also from a copy of the book that was fetched before.
         for copy in [try book(serverBook!), stale] {
@@ -640,7 +646,9 @@ final class KeepYourPlaceTests: XCTestCase {
     func testAFailedClearKeepsTheProgress() async throws {
         try await loadPaused()
         store.savePending(account: account, audiobookId: bookId, position: 3600)
-        serverBook = nil
+        MockURLProtocol.requestHandler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 500, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
         do {
             try await player.clearProgress(audiobookId: bookId)
             XCTFail("Should have thrown")
@@ -703,6 +711,118 @@ final class KeepYourPlaceTests: XCTestCase {
         player.syncPendingProgress()
         try await wait("the queue") { store.pending(account: account).isEmpty }
         XCTAssertEqual(sent, ["0 1 false"])
+    }
+
+    private func long(_ json: String) -> String {
+        json.replacingOccurrences(of: #""duration":60"#, with: #""duration":36000"#)
+    }
+
+    /// The connection is back, and everything that waited has been dealt with.
+    private func reconnect(_ book: String) async throws {
+        sent = []
+        serverBook = book
+        player.syncPendingProgress()
+        try await wait("the queue") { store.pending(account: account).isEmpty }
+        try await settle()
+    }
+
+    func testClearedOfflineIsRecordedLater() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.clearProgress(audiobookId: bookId)
+        XCTAssertEqual(player.position, 0)
+
+        // Also when the app was closed meanwhile.
+        player.stop(syncProgress: false)
+        player = AudioPlayerService()
+        player.configure(api: api)
+        try await reconnect(long(bookJSON(3600, secondsAgo: 600)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 0)
+    }
+
+    func testABookNeverHeardHereIsClearedOffline() async throws {
+        serverBook = nil
+        try await player.clearProgress(audiobookId: bookId, shown: Progress(position: 3600, completed: 0))
+        try await reconnect(long(bookJSON(3600, secondsAgo: 600)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+    }
+
+    func testClearingOfflineDoesNotUndoListeningElsewhere() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.clearProgress(audiobookId: bookId)
+        try await reconnect(long(bookJSON(5000, secondsAgo: -60)))
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(player.position, 5000)
+    }
+
+    /// The last place got through, but its answer did not.
+    func testClearedOfflineAfterAPlaceThatArrivedUnanswered() async throws {
+        try await loadPaused()
+        serverBook = nil
+        store.savePending(account: account, audiobookId: bookId, position: 3700)
+        try await player.clearProgress(audiobookId: bookId)
+        try await reconnect(long(bookJSON(3700, secondsAgo: 1)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+        XCTAssertEqual(player.position, 0)
+    }
+
+    /// Going back to the end would only finish it again.
+    func testHeardToTheEndAndNotFinishedOfflineStartsOver() async throws {
+        try await loadPaused()
+        store.serverHas(35_990, account: account, audiobookId: bookId)
+        serverBook = nil
+        player.position = 35_999
+        player.isPlaying = true
+        player.handlePlaybackEnd()
+        try await wait("the finish") { store.pendingFinish(account: account, audiobookId: bookId) != nil }
+        _ = try await player.markNotFinished(audiobookId: bookId)
+        try await reconnect(long(bookJSON(35_990, secondsAgo: 60)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+        XCTAssertEqual(player.position, 0)
+    }
+
+    func testWhatIsHeardAfterClearingOfflineIsKept() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.clearProgress(audiobookId: bookId)
+        store.savePending(account: account, audiobookId: bookId, position: 40)
+        try await reconnect(long(bookJSON(3600, secondsAgo: 600)))
+        XCTAssertEqual(sent, ["DELETE progress", "40 0 false"])
+    }
+
+    func testNotFinishedOfflineGoesToTheServersPlaceLater() async throws {
+        try await loadPaused()
+        try await player.markFinished(audiobookId: bookId)
+        serverBook = nil
+        let place = try await player.markNotFinished(audiobookId: bookId)
+        XCTAssertFalse(place.isCompleted)
+        try await reconnect(long(bookJSON(0, completed: 1, secondsAgo: 600)))
+        XCTAssertEqual(sent, ["DELETE finished"])
+        XCTAssertEqual(player.position, 1200)
+        XCTAssertEqual(store.localProgress(account: account, audiobookId: bookId)?.position, 1200)
+    }
+
+    /// The server hears of neither: it still has the book as it was.
+    func testFinishedAndNotFinishedOfflineChangeNothing() async throws {
+        try await loadPaused()
+        serverBook = nil
+        try await player.markFinished(audiobookId: bookId)
+        let place = try await player.markNotFinished(audiobookId: bookId)
+        XCTAssertEqual(place.position, 3600)
+        XCTAssertEqual(player.position, 3600)
+        XCTAssertNil(store.pendingFinish(account: account, audiobookId: bookId))
+        try await reconnect(long(bookJSON(3600, secondsAgo: 600)))
+        XCTAssertEqual(sent, [])
+        XCTAssertEqual(player.position, 3600)
+    }
+
+    func testNotFinishedOfflineDoesNotUndoAFinishElsewhereSince() async throws {
+        serverBook = nil
+        _ = try await player.markNotFinished(audiobookId: bookId, shown: Progress(position: 0, completed: 1))
+        try await reconnect(long(bookJSON(0, completed: 1, secondsAgo: -600)))
+        XCTAssertEqual(sent, [])
     }
 
     func testAFinishFromBeforeDoesNotUndoListeningElsewhere() async throws {
