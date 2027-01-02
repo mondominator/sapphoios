@@ -1258,11 +1258,16 @@ class AudioPlayerService: NSObject {
     private func deliver(_ save: PlaceSave, api: SapphoAPI) async throws -> (PlaceAnswer, Audiobook?) {
         let id = save.audiobookId
         // These change the place, so they go first.
-        try await sendPendingReset(of: id, account: save.account, api: api, adopts: false)
+        var asked = save.question
+        if try await sendPendingReset(of: id, account: save.account, api: api, adopts: false) == .wentOnElsewhere, asked == nil {
+            let known = progressStore.knownServerPlace(account: save.account, audiobookId: id)
+            asked = PlaceQuestion(claim: PlaceClaim(here: save.position, isUnsent: true, known: known), startedAt: 0)
+            if currentAudiobook?.id == id { placeQuestion = asked }
+        }
         try await sendPendingFinish(of: id, account: save.account, api: api)
         let isConfirmed = currentAudiobook?.id == id && placeQuestion == nil && placeChanges == save.changes
         var book: Audiobook?
-        if let question = save.question, !isConfirmed {
+        if let question = asked, !isConfirmed {
             let fresh = try await Deadline.run(seconds: answerDeadline) { try await api.getAudiobook(id: id) }
             // Where they are by now.
             let isLoaded = currentAudiobook?.id == id
@@ -1410,16 +1415,23 @@ class AudioPlayerService: NSObject {
     /// The same as `sendPendingFinish`, for a book that was cleared or is not
     /// finished after all. With `adopts` the book goes to the server's place,
     /// if nothing was heard of it since.
-    private func sendPendingReset(of audiobookId: Int, account: String, api: SapphoAPI, adopts: Bool) async throws {
-        guard let reset = progressStore.pendingReset(account: account, audiobookId: audiobookId) else { return }
+    @discardableResult
+    private func sendPendingReset(of audiobookId: Int, account: String, api: SapphoAPI, adopts: Bool) async throws -> ResetResult {
+        guard let reset = progressStore.pendingReset(account: account, audiobookId: audiobookId) else { return .done }
         let book = try await api.getAudiobook(id: audiobookId)
-        guard progressStore.pendingReset(account: account, audiobookId: audiobookId) == reset else { return }
+        guard progressStore.pendingReset(account: account, audiobookId: audiobookId) == reset else { return .done }
         var place = book.progress
-        let known = progressStore.knownServerPlace(account: account, audiobookId: audiobookId)
         let changes = placeChanges
-        if reset.shouldSend(known: known, server: book.progress) {
+        // Heard to its end here, and the server never heard of the finish.
+        // Left at that place the book would only finish again.
+        let isAtEnd = reset.kind == .notFinished && book.progress.map { server in
+            !server.isCompleted && reset.ours.contains { PlacePolicy.isSame($0, server.position) }
+                && PlaybackCompletionPolicy.isGenuineEnd(position: TimeInterval(server.position), knownDuration: knownDuration(of: book))
+        } ?? false
+        let isSent = isAtEnd || reset.shouldSend(server: book.progress)
+        if isSent {
             switch reset.kind {
-            case .clear:
+            case .notFinished where isAtEnd, .clear:
                 try await api.clearProgress(audiobookId: audiobookId)
                 place = nil
                 progressStore.serverHas(0, account: account, audiobookId: audiobookId)
@@ -1429,18 +1441,27 @@ class AudioPlayerService: NSObject {
                 progressStore.setServerPlace(nil, account: account, audiobookId: audiobookId)
             }
         }
-        guard progressStore.pendingReset(account: account, audiobookId: audiobookId) == reset else { return }
+        guard progressStore.pendingReset(account: account, audiobookId: audiobookId) == reset else { return .done }
         let heardSince = progressStore.pending(account: account)[audiobookId] ?? 0
         progressStore.removePending(account: account, audiobookId: audiobookId)
         if heardSince > 0 {
             progressStore.savePending(account: account, audiobookId: audiobookId, position: heardSince)
-        } else if !adopts {
-            return
-        } else if currentAudiobook?.id != audiobookId {
+        } else if adopts, currentAudiobook?.id != audiobookId {
             keep(place?.position ?? 0, of: audiobookId, account: account, server: place)
-        } else if !isPlaying, placeQuestion == nil, placeChanges == changes {
+        } else if adopts, !isPlaying, placeQuestion == nil, placeChanges == changes {
             await takeOver(place?.position ?? 0, server: place)
         }
+        return isSent || (book.progress?.position ?? 0) == 0 ? .done : .wentOnElsewhere
+    }
+
+    private enum ResetResult { case done, wentOnElsewhere }
+
+    /// The places of a book that came from here, before they are forgotten.
+    private func ourPlaces(in audiobookId: Int, account: String, known: Int?) -> [Int] {
+        var places = claim(on: audiobookId, here: savedPlace(of: audiobookId)?.position).ours + [known].compactMap { $0 }
+        places += progressStore.pendingReset(account: account, audiobookId: audiobookId)?.ours ?? []
+        places += [progressStore.pendingFinishPlace(account: account, audiobookId: audiobookId)].compactMap { $0 }
+        return places
     }
 
     /// Tell the server about a finish it has not heard of, unless the book was
@@ -1497,10 +1518,13 @@ class AudioPlayerService: NSObject {
             guard let listener, api?.accountKey == listener else { throw APIError.notAuthenticated }
             // Starting over also forgets what waits, and the server's place.
             let known = progressStore.newestServerPlace(account: listener, audiobookId: audiobookId, showed: shown)
+            let ours = ourPlaces(in: audiobookId, account: listener, known: known)
             forgetPlace(audiobookId: audiobookId, account: listener)
             await startOver(audiobookId: audiobookId)
             progressStore.setServerPlace(known, account: listener, audiobookId: audiobookId)
-            progressStore.savePendingReset(PendingReset(kind: .clear, askedAt: askedAt), account: listener, audiobookId: audiobookId)
+            progressStore.savePendingReset(
+                PendingReset(kind: .clear, askedAt: askedAt, ours: ours), account: listener, audiobookId: audiobookId
+            )
         }
         DownloadManager.shared.updatePosition(audiobookId: audiobookId, position: 0, completed: 0)
     }
@@ -1583,6 +1607,7 @@ class AudioPlayerService: NSObject {
             guard let listener, api?.accountKey == listener else { throw APIError.notAuthenticated }
             let goesOn = currentAudiobook?.id == audiobookId && isPlaying
             let known = progressStore.newestServerPlace(account: listener, audiobookId: audiobookId, showed: shown)
+            let ours = ourPlaces(in: audiobookId, account: listener, known: known)
             let place = Progress(position: placeBeforeFinish(of: audiobookId, account: listener), completed: 0)
             var heardSince = progressStore.pending(account: listener)[audiobookId] ?? 0
             if !goesOn {
@@ -1596,7 +1621,7 @@ class AudioPlayerService: NSObject {
             // Going back also forgets what waits, and the server's place.
             progressStore.setServerPlace(known, account: listener, audiobookId: audiobookId)
             progressStore.savePendingReset(
-                PendingReset(kind: .notFinished, askedAt: askedAt), account: listener, audiobookId: audiobookId, position: heardSince
+                PendingReset(kind: .notFinished, askedAt: askedAt, ours: ours), account: listener, audiobookId: audiobookId, position: heardSince
             )
             return place
         }

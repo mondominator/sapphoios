@@ -122,14 +122,14 @@ final class ProgressStore {
     /// not been told yet.
     func pendingReset(account: String, audiobookId: Int) -> PendingReset? {
         guard let entry = pendingTable[account]?[String(audiobookId)], let kind = entry.reset else { return nil }
-        return PendingReset(kind: kind, askedAt: Date(timeIntervalSince1970: entry.resetAt ?? entry.updatedAt))
+        return PendingReset(kind: kind, askedAt: Date(timeIntervalSince1970: entry.resetAt ?? entry.updatedAt), ours: entry.resetPlaces ?? [])
     }
 
     /// Takes the place of everything that waits. `position` was heard since; 0 for nothing.
     func savePendingReset(_ reset: PendingReset, account: String, audiobookId: Int, position: Int = 0) {
         var table = pendingTable
         let time = reset.askedAt.timeIntervalSince1970
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: time, reset: reset.kind, resetAt: time)
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: time, reset: reset.kind, resetAt: time, resetPlaces: reset.ours)
         pendingTable = table
     }
 
@@ -149,7 +149,7 @@ final class ProgressStore {
         table[account, default: [:]][String(audiobookId)] = Entry(
             position: position, updatedAt: date.timeIntervalSince1970,
             finishedAt: waiting?.finishedAt, finishedPlace: waiting?.finishedPlace,
-            reset: waiting?.reset, resetAt: waiting?.resetAt
+            reset: waiting?.reset, resetAt: waiting?.resetAt, resetPlaces: waiting?.resetPlaces
         )
         pendingTable = table
     }
@@ -202,6 +202,7 @@ final class ProgressStore {
         /// Only in the queue, see `savePendingReset`.
         var reset: PendingReset.Kind?
         var resetAt: TimeInterval?
+        var resetPlaces: [Int]?
     }
 
     private typealias Table = [String: [String: Entry]]

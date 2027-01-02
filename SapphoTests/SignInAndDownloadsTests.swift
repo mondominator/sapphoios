@@ -522,6 +522,20 @@ final class SignInAndDownloadsTests: XCTestCase {
         XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.path).filter { $0.contains("brokenoff") }, [])
     }
 
+    /// Resume data has the sign-in in it.
+    func testTheSignInIsNotWrittenDown() async throws {
+        signIn(1)
+        let secret = Data("Bearer token-1".utf8)
+        let manager = try await asking()
+        end(manager, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: secret])
+        let name = try XCTUnwrap(FileManager.default.subpathsOfDirectory(atPath: root.path).first { $0.contains("brokenoff") })
+        let file = root.appendingPathComponent(name)
+        XCTAssertFalse(try Data(contentsOf: file).isEmpty)
+        XCTAssertNil(try Data(contentsOf: file).range(of: secret))
+        signIn(2)
+        XCTAssertEqual(try Data(contentsOf: file), Data(), "gone when they sign out")
+    }
+
     /// The system reports it at the next start.
     func testADownloadEndedBySwipingTheAppAwayGoesOn() async throws {
         signIn(1)
@@ -542,6 +556,14 @@ final class SignInAndDownloadsTests: XCTestCase {
         let manager = launch()
         manager.continueBrokenOff()
         try await wait("the download") { manager.isDownloaded(7) }
+    }
+
+    func testAFullDiskIsNotTriedAgainAtEachStart() async throws {
+        signIn(1)
+        end(try await asking(), NSURLErrorCannotWriteToFile)
+        let manager = launch()
+        manager.continueBrokenOff()
+        XCTAssertNil(manager.downloads[7])
     }
 
     func testACancelledDownloadStaysCancelled() async throws {

@@ -757,6 +757,32 @@ final class KeepYourPlaceTests: XCTestCase {
         XCTAssertEqual(player.position, 5000)
     }
 
+    /// The last place got through, but its answer did not.
+    func testClearedOfflineAfterAPlaceThatArrivedUnanswered() async throws {
+        try await loadPaused()
+        serverBook = nil
+        store.savePending(account: account, audiobookId: bookId, position: 3700)
+        try await player.clearProgress(audiobookId: bookId)
+        try await reconnect(long(bookJSON(3700, secondsAgo: 1)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+        XCTAssertEqual(player.position, 0)
+    }
+
+    /// Going back to the end would only finish it again.
+    func testHeardToTheEndAndNotFinishedOfflineStartsOver() async throws {
+        try await loadPaused()
+        store.serverHas(35_990, account: account, audiobookId: bookId)
+        serverBook = nil
+        player.position = 35_999
+        player.isPlaying = true
+        player.handlePlaybackEnd()
+        try await wait("the finish") { store.pendingFinish(account: account, audiobookId: bookId) != nil }
+        _ = try await player.markNotFinished(audiobookId: bookId)
+        try await reconnect(long(bookJSON(35_990, secondsAgo: 60)))
+        XCTAssertEqual(sent, ["DELETE progress"])
+        XCTAssertEqual(player.position, 0)
+    }
+
     func testWhatIsHeardAfterClearingOfflineIsKept() async throws {
         try await loadPaused()
         serverBook = nil

@@ -239,6 +239,8 @@ class DownloadManager: NSObject {
         downloadTasks.removeAll()
         resumeDataByBook.removeAll()
         downloads.removeAll()
+        // Their sign-in goes with them: what broke off starts over when they are back.
+        if account != self.account { brokenOffBooks.forEach { keepBrokenOff($0, nil) } }
 
         self.account = account
         downloadsDirectory = root
@@ -374,6 +376,35 @@ class DownloadManager: NSObject {
 
     private static let brokenOffPrefix = "brokenoff-"
 
+    /// The connection, unlike a full disk: that is no better at the next start.
+    private static let connectionErrors: Set<Int> = [
+        NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorDNSLookupFailed,
+        NSURLErrorNetworkConnectionLost, NSURLErrorNotConnectedToInternet, NSURLErrorResourceUnavailable,
+        NSURLErrorInternationalRoamingOff, NSURLErrorCallIsActive, NSURLErrorDataNotAllowed,
+        NSURLErrorSecureConnectionFailed, NSURLErrorBackgroundSessionWasDisconnected
+    ]
+
+    private static let brokenOffKeyName = "brokenOffDownloads"
+
+    private static func sealed(_ data: Data) -> Data? {
+        let keychain = KeychainService()
+        let key: SymmetricKey
+        if let saved = keychain.getData(brokenOffKeyName) {
+            key = SymmetricKey(data: saved)
+        } else {
+            key = SymmetricKey(size: .bits256)
+            guard keychain.setData(key.withUnsafeBytes { Data($0) }, forKey: brokenOffKeyName) else { return nil }
+        }
+        return try? AES.GCM.seal(data, using: key).combined
+    }
+
+    private func savedResumeData(_ audiobookId: Int) -> Data? {
+        guard let file = try? Data(contentsOf: brokenOffURL(audiobookId)), !file.isEmpty,
+              let key = KeychainService().getData(Self.brokenOffKeyName),
+              let box = try? AES.GCM.SealedBox(combined: file) else { return nil }
+        return try? AES.GCM.open(box, using: SymmetricKey(data: key))
+    }
+
     private func forgetBrokenOff(_ audiobookId: Int) {
         try? FileManager.default.removeItem(at: brokenOffURL(audiobookId))
     }
@@ -401,7 +432,7 @@ class DownloadManager: NSObject {
         guard case .downloading = downloads[audiobookId] else { return }
 
         let task: URLSessionDownloadTask
-        let saved = resumeDataByBook.removeValue(forKey: audiobookId) ?? (try? Data(contentsOf: brokenOffURL(audiobookId)))
+        let saved = resumeDataByBook.removeValue(forKey: audiobookId) ?? savedResumeData(audiobookId)
         forgetBrokenOff(audiobookId)
         if let saved, !saved.isEmpty {
             // Go on where it stopped instead of restarting.
@@ -727,8 +758,10 @@ class DownloadManager: NSObject {
         keepBrokenOff(audiobookId, resumeData)
     }
 
+    /// Resume data holds the request, and with it the sign-in, so it is only
+    /// written down encrypted. Without a key the download starts over.
     private func keepBrokenOff(_ audiobookId: Int, _ resumeData: Data?) {
-        try? (resumeData ?? Data()).write(
+        try? (resumeData.flatMap(Self.sealed) ?? Data()).write(
             to: brokenOffURL(audiobookId), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
         )
     }
@@ -842,7 +875,12 @@ extension DownloadManager: URLSessionDownloadDelegate {
 
         if resumeData == nil, startsOver(task, audiobookId: audiobookId) { return }
         resumedTasks.remove(task.taskIdentifier)
-        breakOff(audiobookId: audiobookId, message: error.localizedDescription, resumeData: resumeData)
+        if error.domain == NSURLErrorDomain, Self.connectionErrors.contains(error.code) {
+            breakOff(audiobookId: audiobookId, message: error.localizedDescription, resumeData: resumeData)
+        } else {
+            failDownload(audiobookId: audiobookId, message: error.localizedDescription)
+            resumeDataByBook[audiobookId] = resumeData
+        }
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
