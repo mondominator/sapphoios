@@ -405,6 +405,11 @@ class DownloadManager: NSObject {
         return try? AES.GCM.open(box, using: SymmetricKey(data: key))
     }
 
+    /// The system does not fail a download with anything else: the app crashes.
+    private static func isResumeData(_ data: Data) -> Bool {
+        (try? PropertyListSerialization.propertyList(from: data, format: nil)) is [String: Any]
+    }
+
     private func forgetBrokenOff(_ audiobookId: Int) {
         try? FileManager.default.removeItem(at: brokenOffURL(audiobookId))
     }
@@ -434,7 +439,7 @@ class DownloadManager: NSObject {
         let task: URLSessionDownloadTask
         let saved = resumeDataByBook.removeValue(forKey: audiobookId) ?? savedResumeData(audiobookId)
         forgetBrokenOff(audiobookId)
-        if let saved, !saved.isEmpty {
+        if let saved, Self.isResumeData(saved) {
             // Go on where it stopped instead of restarting.
             task = session.downloadTask(withResumeData: saved)
             resumedTasks.insert(task.taskIdentifier)

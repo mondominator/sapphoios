@@ -47,7 +47,8 @@ final class SignInAndDownloadsTests: XCTestCase {
     private func serverAnswers(_ status: Int = 200, _ body: Data = Data("{}".utf8), meanwhile: ((URLRequest) -> Void)? = nil) {
         MockURLProtocol.requestHandler = { request in
             meanwhile?(request)
-            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, body)
+            guard let url = request.url else { throw URLError(.unsupportedURL) }
+            return (HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil)!, body)
         }
     }
 
@@ -551,9 +552,19 @@ final class SignInAndDownloadsTests: XCTestCase {
 
     /// Resume data that is of no use: once more from the beginning.
     func testADownloadThatCannotGoOnStartsOver() async throws {
+        let nothing = try PropertyListSerialization.data(fromPropertyList: [String: Any](), format: .xml, options: 0)
+        try await startsOver(with: nothing)
+    }
+
+    /// The system would crash on it.
+    func testDamagedResumeDataStartsOver() async throws {
+        try await startsOver(with: partial)
+    }
+
+    private func startsOver(with resumeData: Data) async throws {
         signIn(1)
         let before = try await asking()
-        end(before, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: partial])
+        end(before, NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: resumeData])
         serverAnswers(200, audio)
         let manager = launch()
         manager.continueBrokenOff()
