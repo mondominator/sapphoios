@@ -484,6 +484,76 @@ final class SignInAndDownloadsTests: XCTestCase {
         guard case .failed = manager.downloads[7] else { return XCTFail("not shown as failed") }
     }
 
+    /// A book that is being downloaded, and nothing arrives.
+    private func asking() async throws -> DownloadManager {
+        let manager = DownloadManager(root: root, configuration: {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [SilentServer.self]
+            return configuration
+        })
+        manager.configure(api: api)
+        manager.download(audiobook: Audiobook(id: 7, title: "Tin Harbour"))
+        try await Task.sleep(for: .milliseconds(200))
+        return manager
+    }
+
+    private func end(_ manager: DownloadManager, _ code: Int, _ userInfo: [String: Any] = [:]) {
+        let task = URLSession.shared.downloadTask(with: server)
+        task.taskDescription = "7|\(auth.accountKey!)"
+        manager.urlSession(.shared, task: task, didCompleteWithError: NSError(domain: NSURLErrorDomain, code: code, userInfo: userInfo))
+    }
+
+    func testABrokenOffDownloadGoesOnAfterTheAppWasClosed() async throws {
+        signIn(1)
+        end(try await asking(), NSURLErrorNetworkConnectionLost)
+
+        serverAnswers(200, audio)
+        signIn(2)
+        let other = launch()
+        other.continueBrokenOff()
+        XCTAssertNil(other.downloads[7], "somebody else's")
+
+        signIn(1)
+        let manager = launch()
+        XCTAssertEqual(titles(manager), [])
+        manager.continueBrokenOff()
+        try await wait("the download") { manager.isDownloaded(7) }
+        XCTAssertEqual(titles(manager), ["Tin Harbour"])
+        XCTAssertEqual(try FileManager.default.subpathsOfDirectory(atPath: root.path).filter { $0.contains("brokenoff") }, [])
+    }
+
+    /// The system reports it at the next start.
+    func testADownloadEndedBySwipingTheAppAwayGoesOn() async throws {
+        signIn(1)
+        _ = try await asking()
+        serverAnswers(200, audio)
+        let manager = launch()
+        end(manager, NSURLErrorCancelled, [
+            NSURLErrorBackgroundTaskCancelledReasonKey: NSURLErrorCancelledReasonUserForceQuitApplication
+        ])
+        try await wait("the download") { manager.isDownloaded(7) }
+    }
+
+    /// Resume data that is of no use: once more from the beginning.
+    func testADownloadThatCannotGoOnStartsOver() async throws {
+        signIn(1)
+        end(try await asking(), NSURLErrorNetworkConnectionLost, [NSURLSessionDownloadTaskResumeData: partial])
+        serverAnswers(200, audio)
+        let manager = launch()
+        manager.continueBrokenOff()
+        try await wait("the download") { manager.isDownloaded(7) }
+    }
+
+    func testACancelledDownloadStaysCancelled() async throws {
+        signIn(1)
+        let before = try await asking()
+        end(before, NSURLErrorNetworkConnectionLost)
+        before.cancelDownload(audiobookId: 7)
+        let manager = launch()
+        manager.continueBrokenOff()
+        XCTAssertNil(manager.downloads[7])
+    }
+
     /// Written next to the old list and then put in its place, so that there is
     /// a whole one at any moment.
     func testTheListOfDownloadsIsReplacedInOneStep() throws {

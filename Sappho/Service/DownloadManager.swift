@@ -147,6 +147,9 @@ class DownloadManager: NSObject {
     /// audiobook id. Consumed by the next download(audiobook:) call for the same
     /// book so the transfer picks up where it left off instead of restarting.
     private(set) var resumeDataByBook: [Int: Data] = [:]
+    /// Tasks that began with resume data. The server may not take it any more
+    /// (an old sign-in, another file): then the download starts from the beginning.
+    private var resumedTasks: Set<Int> = []
     private var api: SapphoAPI?
     /// Whose downloads these are. The files of everybody else stay where they
     /// are, unseen, until that person signs in again.
@@ -342,17 +345,53 @@ class DownloadManager: NSObject {
         // Persist metadata now, not on completion: see pendingMeta.
         pendingMeta[audiobook.id] = DownloadedBookMeta(from: audiobook)
         savePendingMetadata()
-        downloads[audiobook.id] = .downloading(progress: 0)
+        begin(audiobook.id, api: api)
+    }
 
+    /// Start, or go on with, a download whose metadata is in `pendingMeta`.
+    private func begin(_ audiobookId: Int, api: SapphoAPI) {
+        downloads[audiobookId] = .downloading(progress: 0)
         let account = self.account
         Task { @MainActor in
-            let request = try? await api.downloadRequest(for: audiobook.id)
+            let request = try? await api.downloadRequest(for: audiobookId)
             guard self.account == account else { return }
             if let request {
-                self.startTask(for: audiobook.id, request: request)
+                self.startTask(for: audiobookId, request: request)
             } else {
-                self.removePendingMeta(audiobook.id)
-                self.downloads[audiobook.id] = .notDownloaded
+                self.removePendingMeta(audiobookId)
+                self.downloads[audiobookId] = .notDownloaded
+            }
+        }
+    }
+
+    // MARK: - Broken off
+
+    /// Is there while a download that broke off waits to go on, also after the
+    /// app was closed. It holds the resume data, or nothing if there was none.
+    private func brokenOffURL(_ audiobookId: Int) -> URL {
+        downloadsDirectory.appendingPathComponent(Self.brokenOffPrefix + String(audiobookId))
+    }
+
+    private static let brokenOffPrefix = "brokenoff-"
+
+    private func forgetBrokenOff(_ audiobookId: Int) {
+        try? FileManager.default.removeItem(at: brokenOffURL(audiobookId))
+    }
+
+    private var brokenOffBooks: [Int] {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: downloadsDirectory.path)) ?? []
+        return files.filter { $0.hasPrefix(Self.brokenOffPrefix) }.compactMap { Int($0.dropFirst(Self.brokenOffPrefix.count)) }.sorted()
+    }
+
+    /// The app is opened: what broke off goes on.
+    func continueBrokenOff() {
+        guard let api, api.isSignedIn, api.accountKey == account else { return }
+        for id in brokenOffBooks {
+            if case .downloading = downloads[id] { continue }
+            if pendingMeta[id] == nil || localURL(for: id) != nil {
+                forgetBrokenOff(id)
+            } else {
+                begin(id, api: api)
             }
         }
     }
@@ -362,11 +401,12 @@ class DownloadManager: NSObject {
         guard case .downloading = downloads[audiobookId] else { return }
 
         let task: URLSessionDownloadTask
-        if let resumeData = resumeDataByBook.removeValue(forKey: audiobookId) {
-            // Resume a previously cancelled download instead of restarting.
-            // If the embedded request's auth token has since expired, the task
-            // fails and a subsequent retry falls back to a fresh download.
-            task = session.downloadTask(withResumeData: resumeData)
+        let saved = resumeDataByBook.removeValue(forKey: audiobookId) ?? (try? Data(contentsOf: brokenOffURL(audiobookId)))
+        forgetBrokenOff(audiobookId)
+        if let saved, !saved.isEmpty {
+            // Go on where it stopped instead of restarting.
+            task = session.downloadTask(withResumeData: saved)
+            resumedTasks.insert(task.taskIdentifier)
         } else {
             task = session.downloadTask(with: request)
         }
@@ -388,6 +428,7 @@ class DownloadManager: NSObject {
         }
         downloadTasks.removeValue(forKey: audiobookId)
         removePendingMeta(audiobookId)
+        forgetBrokenOff(audiobookId)
         downloads[audiobookId] = .notDownloaded
     }
 
@@ -398,6 +439,7 @@ class DownloadManager: NSObject {
         downloads[audiobookId] = .notDownloaded
         cachedMeta.removeValue(forKey: audiobookId)
         resumeDataByBook.removeValue(forKey: audiobookId)
+        forgetBrokenOff(audiobookId)
         saveMetadata()
     }
 
@@ -480,6 +522,10 @@ class DownloadManager: NSObject {
         downloads.removeAll()
         cachedMeta.removeAll()
         resumeDataByBook.removeAll()
+        for id in brokenOffBooks {
+            forgetBrokenOff(id)
+            removePendingMeta(id)
+        }
         saveMetadata()
         loadDownloadedFiles()
     }
@@ -669,6 +715,34 @@ class DownloadManager: NSObject {
         VoiceOver.announce("\(meta?.title ?? "Book") downloaded")
     }
 
+    /// It can go on later, from where it is: now if the person wants to, or
+    /// when the app is opened again.
+    private func breakOff(audiobookId: Int, message: String, resumeData: Data?) {
+        let meta = pendingMeta[audiobookId]
+        failDownload(audiobookId: audiobookId, message: message)
+        resumeDataByBook[audiobookId] = resumeData
+        guard let meta else { return }
+        pendingMeta[audiobookId] = meta
+        savePendingMetadata()
+        keepBrokenOff(audiobookId, resumeData)
+    }
+
+    private func keepBrokenOff(_ audiobookId: Int, _ resumeData: Data?) {
+        try? (resumeData ?? Data()).write(
+            to: brokenOffURL(audiobookId), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+        )
+    }
+
+    /// What was saved of a download is of no use: once more from the beginning.
+    /// False if this task did not begin with it.
+    private func startsOver(_ task: URLSessionTask, audiobookId: Int) -> Bool {
+        guard resumedTasks.remove(task.taskIdentifier) != nil, pendingMeta[audiobookId] != nil,
+              let api, api.isSignedIn else { return false }
+        downloadTasks.removeValue(forKey: audiobookId)
+        begin(audiobookId, api: api)
+        return true
+    }
+
     private func failDownload(audiobookId: Int, message: String) {
         let title = (pendingMeta[audiobookId] ?? cachedMeta[audiobookId])?.title ?? "Book"
         VoiceOver.announce("\(title): download failed. \(message)")
@@ -699,6 +773,9 @@ extension DownloadManager: URLSessionDownloadDelegate {
                 leadingBytes: Self.leadingBytes(of: location)
             )
         }
+
+        if !verdict.isValid, startsOver(downloadTask, audiobookId: audiobookId) { return }
+        resumedTasks.remove(downloadTask.taskIdentifier)
 
         if case .invalid(var reason) = verdict {
             // Surface the server's own explanation when it sent one.
@@ -746,14 +823,26 @@ extension DownloadManager: URLSessionDownloadDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let error = error as NSError?, let audiobookId = bookId(of: task) else { return }
 
-        // User-initiated cancellation (cancelDownload) already reset the state to
-        // .notDownloaded — don't overwrite it with .failed.
+        let resumeData = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
         if error.code == NSURLErrorCancelled {
+            // User-initiated cancellation (cancelDownload) already reset the state to
+            // .notDownloaded — don't overwrite it with .failed.
+            guard error.userInfo[NSURLErrorBackgroundTaskCancelledReasonKey] != nil, pendingMeta[audiobookId] != nil else {
+                resumedTasks.remove(task.taskIdentifier)
+                return
+            }
+            // The system ended it, because the app was swiped away. This is the
+            // next start, so it goes on.
+            downloadTasks.removeValue(forKey: audiobookId)
+            keepBrokenOff(audiobookId, resumeData)
+            downloads[audiobookId] = .notDownloaded
+            continueBrokenOff()
             return
         }
 
-        failDownload(audiobookId: audiobookId, message: error.localizedDescription)
-        resumeDataByBook[audiobookId] = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        if resumeData == nil, startsOver(task, audiobookId: audiobookId) { return }
+        resumedTasks.remove(task.taskIdentifier)
+        breakOff(audiobookId: audiobookId, message: error.localizedDescription, resumeData: resumeData)
     }
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {

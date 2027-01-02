@@ -90,6 +90,27 @@ enum PendingFinishPolicy {
     }
 }
 
+/// "Clear Progress" or "Not Finished" that waits for the server.
+struct PendingReset: Equatable {
+    enum Kind: String, Codable { case clear, notFinished }
+    let kind: Kind
+    let askedAt: Date
+
+    /// Somebody who has gone on with the book on another device since keeps
+    /// what they have there. `known` is the place the server was known to have.
+    func shouldSend(known: Int?, server: Progress?) -> Bool {
+        guard let server else { return false }
+        switch kind {
+        case .clear:
+            return known.map { PlacePolicy.isSame($0, server.position) } ?? false
+        case .notFinished:
+            guard server.isCompleted else { return false }
+            // Finished since, by more than two clocks can differ.
+            return ProgressReconciler.parseServerTimestamp(server.updatedAt).map { $0 <= askedAt.addingTimeInterval(60) } ?? true
+        }
+    }
+}
+
 // MARK: - Where a seek lands
 
 enum PositionMath {

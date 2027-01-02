@@ -104,19 +104,53 @@ final class ProgressStore {
         pendingTable[account]?[String(audiobookId)]?.finishedAt.map(Date.init(timeIntervalSince1970:))
     }
 
-    /// The book was heard to its end. Takes the place of a waiting position.
-    func savePendingFinish(account: String, audiobookId: Int, at date: Date = Date()) {
+    /// The book was heard to its end, or marked finished at `place`. Takes the
+    /// place of a waiting position.
+    func savePendingFinish(account: String, audiobookId: Int, place: Int? = nil, at date: Date = Date()) {
         var table = pendingTable
         let time = date.timeIntervalSince1970
-        table[account, default: [:]][String(audiobookId)] = Entry(position: 0, updatedAt: time, finishedAt: time)
+        table[account, default: [:]][String(audiobookId)] = Entry(position: 0, updatedAt: time, finishedAt: time, finishedPlace: place)
         pendingTable = table
+    }
+
+    /// The place a book was marked finished at, if the server has not been told yet.
+    func pendingFinishPlace(account: String, audiobookId: Int) -> Int? {
+        pendingTable[account]?[String(audiobookId)]?.finishedPlace
+    }
+
+    /// The book was cleared, or is not finished after all, if the server has
+    /// not been told yet.
+    func pendingReset(account: String, audiobookId: Int) -> PendingReset? {
+        guard let entry = pendingTable[account]?[String(audiobookId)], let kind = entry.reset else { return nil }
+        return PendingReset(kind: kind, askedAt: Date(timeIntervalSince1970: entry.resetAt ?? entry.updatedAt))
+    }
+
+    /// Takes the place of everything that waits. `position` was heard since; 0 for nothing.
+    func savePendingReset(_ reset: PendingReset, account: String, audiobookId: Int, position: Int = 0) {
+        var table = pendingTable
+        let time = reset.askedAt.timeIntervalSince1970
+        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: time, reset: reset.kind, resetAt: time)
+        pendingTable = table
+    }
+
+    /// The place the server has as far as anybody here knows: what it was known
+    /// to have, or what it `showed` since.
+    func newestServerPlace(account: String, audiobookId: Int, showed progress: Progress?) -> Int? {
+        guard let known = serverTable[account]?[String(audiobookId)] else { return progress?.position }
+        guard let progress, let date = ProgressReconciler.parseServerTimestamp(progress.updatedAt),
+              date.timeIntervalSince1970 > known.updatedAt else { return known.position }
+        return progress.position
     }
 
     func savePending(account: String, audiobookId: Int, position: Int, at date: Date = Date()) {
         var table = pendingTable
-        // Listening again does not undo a finish that still waits.
-        let finishedAt = table[account]?[String(audiobookId)]?.finishedAt
-        table[account, default: [:]][String(audiobookId)] = Entry(position: position, updatedAt: date.timeIntervalSince1970, finishedAt: finishedAt)
+        // Listening again does not undo a finish or a reset that still waits.
+        let waiting = table[account]?[String(audiobookId)]
+        table[account, default: [:]][String(audiobookId)] = Entry(
+            position: position, updatedAt: date.timeIntervalSince1970,
+            finishedAt: waiting?.finishedAt, finishedPlace: waiting?.finishedPlace,
+            reset: waiting?.reset, resetAt: waiting?.resetAt
+        )
         pendingTable = table
     }
 
@@ -160,10 +194,14 @@ final class ProgressStore {
         let updatedAt: TimeInterval
         /// Only in the queue, and missing in what older versions saved.
         var finishedAt: TimeInterval?
+        var finishedPlace: Int?
         /// Only for local places: saved by a version that knows the server's.
         var isCompared: Bool?
         /// Only in the queue, see `queueUnsent`.
         var isTail: Bool?
+        /// Only in the queue, see `savePendingReset`.
+        var reset: PendingReset.Kind?
+        var resetAt: TimeInterval?
     }
 
     private typealias Table = [String: [String: Entry]]
